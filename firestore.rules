@@ -1,0 +1,378 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives (UID-based, no email or Google Sign-In dependency)
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerLockHolder() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/adminLock/owner)
+        && get(/databases/$(database)/documents/adminLock/owner).data.ownerUid == request.auth.uid;
+    }
+
+    function isAdmin() {
+      return isOwnerLockHolder() || (
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isReqStr(data, key, minLen, maxLen) {
+      return (key in data) && data[key] is string && data[key].size() >= minLen && data[key].size() <= maxLen;
+    }
+
+    function isReqBool(data, key) {
+      return (key in data) && data[key] is bool;
+    }
+
+    function isSafeImageUrl(url) {
+      return url is string
+        && url.size() >= 1
+        && url.size() <= 1000
+        && url.matches('^(https?://|/uploads/).*');
+    }
+
+    function isValidSiteConfig(data) {
+      let allowedKeys = [
+        'brandName', 'designerName', 'instagramHandle', 'instagramUrl',
+        'navWorkLabel', 'navServicesLabel', 'navFaqLabel', 'navCtaLabel',
+        'heroBadge', 'heroTitleBefore', 'heroTitleAccent', 'heroTitleAfter',
+        'heroTitleLine1', 'heroTitleLine2', 'heroDescription',
+        'heroPrimaryCta', 'heroSecondaryCta', 'heroScrollHint',
+        'showStats', 'stats', 'categories',
+        'workEyebrow', 'workHeading', 'workSubtitle', 'workHint',
+        'marqueeSpeed', 'scrollParallaxEnabled',
+        'resultsEyebrow', 'resultsHeading', 'resultsSubtitle', 'resultsNote',
+        'resultsBeforeLabel', 'resultsBeforeCtr', 'resultsBeforeViews',
+        'resultsAfterLabel', 'resultsAfterCtr', 'resultsAfterViews',
+        'showServices', 'servicesEyebrow', 'servicesHeading', 'servicesSubtitle', 'serviceCtaLabel',
+        'testimonialsEyebrow', 'testimonialsHeading', 'testimonialsSubtitle',
+        'showFaq', 'faqEyebrow', 'faqHeading', 'faqSubtitle',
+        'showOrder', 'orderEyebrow', 'orderHeading', 'orderSubtitle',
+        'orderNameLabel', 'orderNamePlaceholder', 'orderContactLabel', 'orderContactPlaceholder',
+        'orderServiceLabel', 'orderButtonText',
+        'footerTagline', 'footerCopyright', 'footerBackToTopLabel',
+        'updatedAt'
+      ];
+      return data.keys().hasAll([
+          'brandName', 'designerName', 'marqueeSpeed', 'scrollParallaxEnabled',
+          'showStats', 'showServices', 'showFaq', 'showOrder',
+          'stats', 'categories', 'updatedAt'
+        ])
+        && data.keys().hasOnly(allowedKeys)
+        && isReqStr(data, 'brandName', 1, 80)
+        && isReqStr(data, 'designerName', 1, 80)
+        && isOptStr(data, 'instagramHandle', 80)
+        && isOptStr(data, 'instagramUrl', 300)
+        && isOptStr(data, 'navWorkLabel', 40)
+        && isOptStr(data, 'navServicesLabel', 40)
+        && isOptStr(data, 'navFaqLabel', 40)
+        && isOptStr(data, 'navCtaLabel', 60)
+        && isOptStr(data, 'heroBadge', 120)
+        && isOptStr(data, 'heroTitleBefore', 120)
+        && isOptStr(data, 'heroTitleAccent', 80)
+        && isOptStr(data, 'heroTitleAfter', 120)
+        && isOptStr(data, 'heroTitleLine1', 160)
+        && isOptStr(data, 'heroTitleLine2', 160)
+        && isOptStr(data, 'heroDescription', 500)
+        && isOptStr(data, 'heroPrimaryCta', 60)
+        && isOptStr(data, 'heroSecondaryCta', 60)
+        && isOptStr(data, 'heroScrollHint', 100)
+        && isReqBool(data, 'showStats')
+        && data.stats is list
+        && data.stats.size() == 3
+        && data.stats[0] is map
+        && data.stats[0].keys().hasOnly(['value', 'label'])
+        && data.stats[0].value is string && data.stats[0].value.size() <= 40
+        && data.stats[0].label is string && data.stats[0].label.size() <= 80
+        && data.stats[1] is map
+        && data.stats[1].keys().hasOnly(['value', 'label'])
+        && data.stats[1].value is string && data.stats[1].value.size() <= 40
+        && data.stats[1].label is string && data.stats[1].label.size() <= 80
+        && data.stats[2] is map
+        && data.stats[2].keys().hasOnly(['value', 'label'])
+        && data.stats[2].value is string && data.stats[2].value.size() <= 40
+        && data.stats[2].label is string && data.stats[2].label.size() <= 80
+        && data.categories is list
+        && data.categories.size() >= 1
+        && data.categories.size() <= 20
+        && data.categories[0] is string
+        && data.categories[0].size() >= 1
+        && data.categories[0].size() <= 40
+        && isOptStr(data, 'workEyebrow', 80)
+        && isOptStr(data, 'workHeading', 120)
+        && isOptStr(data, 'workSubtitle', 300)
+        && isOptStr(data, 'workHint', 200)
+        && data.marqueeSpeed is number
+        && data.marqueeSpeed >= 10
+        && data.marqueeSpeed <= 120
+        && isReqBool(data, 'scrollParallaxEnabled')
+        && isOptStr(data, 'resultsEyebrow', 80)
+        && isOptStr(data, 'resultsHeading', 120)
+        && isOptStr(data, 'resultsSubtitle', 300)
+        && isOptStr(data, 'resultsNote', 300)
+        && isOptStr(data, 'resultsBeforeLabel', 60)
+        && isOptStr(data, 'resultsBeforeCtr', 30)
+        && isOptStr(data, 'resultsBeforeViews', 30)
+        && isOptStr(data, 'resultsAfterLabel', 60)
+        && isOptStr(data, 'resultsAfterCtr', 30)
+        && isOptStr(data, 'resultsAfterViews', 30)
+        && isReqBool(data, 'showServices')
+        && isOptStr(data, 'servicesEyebrow', 80)
+        && isOptStr(data, 'servicesHeading', 120)
+        && isOptStr(data, 'servicesSubtitle', 300)
+        && isOptStr(data, 'serviceCtaLabel', 60)
+        && isOptStr(data, 'testimonialsEyebrow', 80)
+        && isOptStr(data, 'testimonialsHeading', 120)
+        && isOptStr(data, 'testimonialsSubtitle', 300)
+        && isReqBool(data, 'showFaq')
+        && isOptStr(data, 'faqEyebrow', 80)
+        && isOptStr(data, 'faqHeading', 120)
+        && isOptStr(data, 'faqSubtitle', 300)
+        && isReqBool(data, 'showOrder')
+        && isOptStr(data, 'orderEyebrow', 80)
+        && isOptStr(data, 'orderHeading', 120)
+        && isOptStr(data, 'orderSubtitle', 300)
+        && isOptStr(data, 'orderNameLabel', 60)
+        && isOptStr(data, 'orderNamePlaceholder', 100)
+        && isOptStr(data, 'orderContactLabel', 80)
+        && isOptStr(data, 'orderContactPlaceholder', 100)
+        && isOptStr(data, 'orderServiceLabel', 60)
+        && isOptStr(data, 'orderButtonText', 60)
+        && isOptStr(data, 'footerTagline', 200)
+        && isOptStr(data, 'footerCopyright', 120)
+        && isOptStr(data, 'footerBackToTopLabel', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortfolioItem(data) {
+      return data.keys().hasAll(['title', 'category', 'row_group', 'image_url', 'sort_order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'category', 'row_group', 'image_url', 'sort_order', 'createdAt', 'updatedAt'])
+        && isReqStr(data, 'title', 0, 120)
+        && isReqStr(data, 'category', 1, 40)
+        && data.row_group is number
+        && data.row_group in [1, 2, 3]
+        && isSafeImageUrl(data.image_url)
+        && data.sort_order is number
+        && data.sort_order >= -1000
+        && data.sort_order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServiceItem(data) {
+      return data.keys().hasAll(['title', 'description', 'icon', 'service_option', 'sort_order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'description', 'icon', 'service_option', 'sort_order', 'createdAt', 'updatedAt'])
+        && isReqStr(data, 'title', 1, 120)
+        && isReqStr(data, 'description', 1, 500)
+        && data.icon in ['gamepad', 'cube', 'layers', 'sparkles']
+        && isReqStr(data, 'service_option', 1, 80)
+        && data.sort_order is number
+        && data.sort_order >= -1000
+        && data.sort_order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFaqItem(data) {
+      return data.keys().hasAll(['question', 'answer', 'sort_order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['question', 'answer', 'sort_order', 'createdAt', 'updatedAt'])
+        && isReqStr(data, 'question', 1, 240)
+        && isReqStr(data, 'answer', 1, 1000)
+        && data.sort_order is number
+        && data.sort_order >= -1000
+        && data.sort_order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(data) {
+      return data.keys().hasAll(['order_code', 'full_name', 'contact', 'service', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['order_code', 'full_name', 'contact', 'service', 'status', 'createdAt', 'updatedAt'])
+        && isReqStr(data, 'order_code', 5, 20)
+        && data.order_code.matches('^DK-[A-Z0-9]{4,12}$')
+        && isReqStr(data, 'full_name', 2, 100)
+        && isReqStr(data, 'contact', 3, 100)
+        && isReqStr(data, 'service', 1, 80)
+        && data.status in ['new', 'in_progress', 'completed', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['label', 'createdAt'])
+        && data.keys().hasOnly(['label', 'createdAt'])
+        && isReqStr(data, 'label', 1, 80)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminLock(data) {
+      return data.keys().hasAll(['ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'createdAt'])
+        && isReqStr(data, 'ownerUid', 4, 128)
+        && data.createdAt is timestamp;
+    }
+
+    // 3. Startup connectivity check (read-only sentinel)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // 4. Immutable Claim-Once Owner Lock (password-only UID ownership)
+    match /adminLock/{lockId} {
+      allow get: if isValidId(lockId) && lockId == 'owner';
+      allow create: if isSignedIn()
+        && isValidId(lockId)
+        && lockId == 'owner'
+        && isValidAdminLock(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/adminLock/owner);
+      allow update, delete: if false;
+    }
+
+    // 5. Global Site Configuration (public single-doc get, admin write)
+    match /siteConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'main';
+      allow create: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'main'
+        && isValidSiteConfig(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'main'
+        && isValidSiteConfig(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(configId) && configId == 'main' && isAdmin();
+    }
+
+    // 6. Public Portfolio Showcase (non-PII catalog)
+    match /portfolio/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isAdmin() || resource.data.sort_order >= -1000;
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidPortfolioItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidPortfolioItem(incoming())
+        && isSignedIn()
+        && isValidId(itemId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'row_group', 'image_url', 'sort_order', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
+    }
+
+    // 7. Public Services Catalog (non-PII)
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if isAdmin() || resource.data.sort_order >= -1000;
+      allow create: if isSignedIn()
+        && isValidId(serviceId)
+        && isValidServiceItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidServiceItem(incoming())
+        && isSignedIn()
+        && isValidId(serviceId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'icon', 'service_option', 'sort_order', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(serviceId) && isAdmin();
+    }
+
+    // 8. Public FAQ Catalog (non-PII)
+    match /faqs/{faqId} {
+      allow get: if isValidId(faqId);
+      allow list: if isAdmin() || resource.data.sort_order >= -1000;
+      allow create: if isSignedIn()
+        && isValidId(faqId)
+        && isValidFaqItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidFaqItem(incoming())
+        && isSignedIn()
+        && isValidId(faqId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'question', 'answer', 'sort_order', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(faqId) && isAdmin();
+    }
+
+    // 9. PII-Isolated Client Orders (public create ONLY, admin-only read/update/delete)
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidOrderItem(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidOrderItem(incoming())
+        && isAdmin()
+        && isValidId(orderId)
+        && incoming().order_code == existing().order_code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // 10. Delegated Admin Registry (no self-promotion)
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidAdminUser(incoming())
+        && isSignedIn()
+        && isValidId(uid)
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label'])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(uid) && isAdmin();
+    }
+  }
+}

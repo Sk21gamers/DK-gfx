@@ -1,0 +1,17 @@
+{
+  "name": "dk-gfx-portfolio",
+  "version": "1.0.0",
+  "description": "DK GFX — Devansh Kapoor YouTube Thumbnail Designer Portfolio & Protected Admin CMS (Next.js)",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1 -p 3000",
+    "seed:assets": "node scripts/sync-drive-folder.js"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

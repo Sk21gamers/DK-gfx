@@ -1,0 +1,6 @@
+# Ignore local environment secrets, runtime database, and user-uploaded media
+.env
+data/
+uploads/custom/
+node_modules/
+*.log

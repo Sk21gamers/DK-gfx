@@ -1,0 +1,1612 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Download,
+  FileText,
+  HelpCircle,
+  Image as ImageIcon,
+  Inbox,
+  Layers,
+  Lock,
+  LogOut,
+  Plus,
+  Save,
+  Shield,
+  Tag,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_SITE_CONFIG,
+  mergeSiteConfig,
+  normalizeImageUrl,
+  sanitizeSiteConfigForWrite,
+} from '../lib/defaults';
+import type {
+  FaqItem,
+  OrderItem,
+  PortfolioItem,
+  ServiceItem,
+  SiteConfig,
+} from '../types';
+
+type AdminTab =
+  | 'orders'
+  | 'content'
+  | 'portfolio'
+  | 'categories'
+  | 'services'
+  | 'faqs'
+  | 'security';
+
+function csvEscape(value: string) {
+  const str = String(value ?? '');
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function formatDate(ts: OrderItem['createdAt']): string {
+  if (!ts) return 'Just now';
+  if (typeof ts === 'string') return ts;
+  if (typeof ts === 'object' && typeof ts.seconds === 'number') {
+    return new Date(ts.seconds * 1000).toLocaleString();
+  }
+  return 'Just now';
+}
+
+function broadcastSync(reason: string) {
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel('dkgfx-portfolio-sync');
+      ch.postMessage({ reason, at: Date.now() });
+      ch.close();
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+}
+
+async function apiFetch(url: string, options: RequestInit = {}) {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (options.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+    cache: 'no-store',
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export default function AdminClient({ onBackToSite }: { onBackToSite: () => void }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [setupRequired, setSetupRequired] = useState(false);
+  const [envManaged, setEnvManaged] = useState(false);
+
+  // Strictly PASSWORD ONLY (no Google login, no email field, no Firebase Console)
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // Change password state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+
+  // Server state
+  const [siteDraft, setSiteDraft] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const [savingSite, setSavingSite] = useState(false);
+
+  const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [faqs, setFaqs] = useState<FaqItem[]>([]);
+
+  // Orders filter
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderItem['status']>('all');
+
+  // Portfolio add form
+  const [newWorkTitle, setNewWorkTitle] = useState('');
+  const [newWorkCategory, setNewWorkCategory] = useState('Gaming');
+  const [newWorkRow, setNewWorkRow] = useState(1);
+  const [newWorkSort, setNewWorkSort] = useState(23);
+  const [newWorkUrl, setNewWorkUrl] = useState('');
+  const [newWorkData, setNewWorkData] = useState<string | null>(null);
+  const [newWorkFileName, setNewWorkFileName] = useState('');
+  const [portfolioFilter, setPortfolioFilter] = useState('All');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Categories manager
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  // Services add form
+  const [newService, setNewService] = useState<{
+    title: string;
+    description: string;
+    icon: ServiceItem['icon'];
+    service_option: string;
+    sort_order: number;
+  }>({
+    title: '',
+    description: '',
+    icon: 'sparkles',
+    service_option: '',
+    sort_order: 5,
+  });
+
+  // FAQ add form
+  const [newFaq, setNewFaq] = useState({ question: '', answer: '', sort_order: 5 });
+
+  const flash = useCallback((kind: 'ok' | 'err', text: string) => {
+    setNotice({ kind, text });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 3800);
+  }, []);
+
+  const loadDashboard = useCallback(async () => {
+    const res = await apiFetch('/api/admin/dashboard');
+    if (res.status === 401) {
+      setAuthenticated(false);
+      return;
+    }
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      siteConfig?: Partial<SiteConfig>;
+      categories?: string[];
+      portfolio?: Array<{
+        id: number | string;
+        title?: string;
+        category?: string;
+        row_group?: number;
+        image_url?: string;
+        sort_order?: number;
+      }>;
+      services?: Array<{
+        id: number | string;
+        title?: string;
+        description?: string;
+        icon?: string;
+        service_option?: string;
+        sort_order?: number;
+      }>;
+      faqs?: Array<{
+        id: number | string;
+        question?: string;
+        answer?: string;
+        sort_order?: number;
+      }>;
+      orders?: Array<{
+        id: number | string;
+        order_code?: string;
+        full_name?: string;
+        contact?: string;
+        service?: string;
+        status?: OrderItem['status'];
+        created_at?: string;
+      }>;
+    };
+
+    const categories =
+      Array.isArray(data.categories) && data.categories.length > 0
+        ? data.categories
+        : DEFAULT_CATEGORIES;
+
+    setSiteDraft(
+      mergeSiteConfig({
+        ...(data.siteConfig || {}),
+        categories,
+      })
+    );
+
+    if (Array.isArray(data.portfolio)) {
+      const list = data.portfolio.map((row) => ({
+        id: String(row.id),
+        title: String(row.title ?? ''),
+        category: String(row.category ?? 'Gaming'),
+        row_group: [1, 2, 3].includes(Number(row.row_group)) ? Number(row.row_group) : 1,
+        image_url: String(row.image_url ?? ''),
+        sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
+      }));
+      setPortfolio(list);
+      setNewWorkSort(list.length + 1);
+    }
+
+    if (Array.isArray(data.services)) {
+      setServices(
+        data.services.map((row) => ({
+          id: String(row.id),
+          title: String(row.title ?? ''),
+          description: String(row.description ?? ''),
+          icon: ['gamepad', 'cube', 'layers', 'sparkles'].includes(String(row.icon))
+            ? (String(row.icon) as ServiceItem['icon'])
+            : 'sparkles',
+          service_option: String(row.service_option || row.title || ''),
+          sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
+        }))
+      );
+    }
+
+    if (Array.isArray(data.faqs)) {
+      setFaqs(
+        data.faqs.map((row) => ({
+          id: String(row.id),
+          question: String(row.question ?? ''),
+          answer: String(row.answer ?? ''),
+          sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
+        }))
+      );
+    }
+
+    if (Array.isArray(data.orders)) {
+      setOrders(
+        data.orders.map((row) => ({
+          id: String(row.id),
+          order_code: String(row.order_code ?? ''),
+          full_name: String(row.full_name ?? ''),
+          contact: String(row.contact ?? ''),
+          service: String(row.service ?? ''),
+          status: (['new', 'in_progress', 'completed', 'archived'].includes(String(row.status))
+            ? String(row.status)
+            : 'new') as OrderItem['status'],
+          createdAt: row.created_at || null,
+        }))
+      );
+    }
+  }, []);
+
+  const checkSession = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/admin/session');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          authenticated?: boolean;
+          setupRequired?: boolean;
+          envManaged?: boolean;
+        };
+        setAuthenticated(Boolean(data.authenticated));
+        setSetupRequired(Boolean(data.setupRequired));
+        setEnvManaged(Boolean(data.envManaged));
+      }
+    } catch (err) {
+      console.error('Session check failed:', err);
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
+
+  useEffect(() => {
+    if (!authReady || !authenticated) return;
+    void loadDashboard();
+    const timer = window.setInterval(() => {
+      void loadDashboard();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [authReady, authenticated, loadDashboard]);
+
+  const handlePasswordAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+
+    if (setupRequired && passwordInput.length < 8) {
+      setAuthError('Password must be at least 8 characters.');
+      return;
+    }
+    if (setupRequired && passwordInput !== confirmPassword) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+
+    setAuthSubmitting(true);
+    try {
+      const endpoint = setupRequired ? '/api/admin/setup' : '/api/admin/login';
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        setAuthError(json.error || 'Sign-in failed.');
+        return;
+      }
+      setPasswordInput('');
+      setConfirmPassword('');
+      setSetupRequired(false);
+      setAuthenticated(true);
+      await loadDashboard();
+    } catch {
+      setAuthError('Could not connect to server.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      flash('err', 'New password must be at least 8 characters.');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/password', {
+        method: 'PUT',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        flash('err', json.error || 'Could not change password.');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      flash('ok', 'Admin password updated.');
+    } catch {
+      flash('err', 'Could not change password.');
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/admin/logout', { method: 'POST' });
+    } catch {
+      // Ignore logout network error
+    }
+    setAuthenticated(false);
+  };
+
+  const handleSaveSiteConfig = async (e?: React.FormEvent, overrideConfig?: SiteConfig) => {
+    if (e) e.preventDefault();
+    setSavingSite(true);
+    try {
+      const payload = sanitizeSiteConfigForWrite(overrideConfig || siteDraft);
+      const { categories: _cats, ...siteOnly } = payload;
+      const res = await apiFetch('/api/admin/site-config', {
+        method: 'PUT',
+        body: JSON.stringify(siteOnly),
+      });
+      if (!res.ok) {
+        const json = (await res.json()) as { error?: string };
+        flash('err', json.error || 'Could not save site settings.');
+        return;
+      }
+      broadcastSync('site-config');
+      flash('ok', 'All site changes saved live.');
+    } catch {
+      flash('err', 'Could not save site settings.');
+    } finally {
+      setSavingSite(false);
+    }
+  };
+
+  const handleSaveCategories = async (nextList: string[]) => {
+    const cleaned = [
+      ...new Set(
+        nextList
+          .map((c) => c.trim().slice(0, 40))
+          .filter((c) => c && c.toLowerCase() !== 'all')
+      ),
+    ];
+    if (cleaned.length === 0) {
+      flash('err', 'Keep at least one category.');
+      return;
+    }
+    if (cleaned.length > 20) {
+      flash('err', 'Maximum 20 categories allowed.');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/categories', {
+        method: 'PUT',
+        body: JSON.stringify({ categories: cleaned }),
+      });
+      if (!res.ok) {
+        flash('err', 'Could not save categories.');
+        return;
+      }
+      setSiteDraft((prev) => ({ ...prev, categories: cleaned }));
+      broadcastSync('categories');
+      flash('ok', 'Categories updated live.');
+    } catch {
+      flash('err', 'Could not save categories.');
+    }
+  };
+
+  const handleNewImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      flash('err', 'Image size must be under 8 MB.');
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setNewWorkData(dataUrl);
+      setNewWorkFileName(file.name);
+      setNewWorkUrl('');
+    } catch {
+      flash('err', 'Could not read image file.');
+    }
+  };
+
+  const handleAddPortfolio = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = newWorkData ? '' : normalizeImageUrl(newWorkUrl);
+    if (!newWorkData && !url) {
+      flash('err', 'Upload an image or paste a valid URL / Google Drive link.');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/portfolio', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: newWorkTitle.trim().slice(0, 120),
+          category: (newWorkCategory || availableCategories[0] || 'Gaming').slice(0, 40),
+          row_group: [1, 2, 3].includes(newWorkRow) ? newWorkRow : 1,
+          sort_order: Number.isFinite(newWorkSort) ? newWorkSort : portfolio.length + 1,
+          image_url: url,
+          imageData: newWorkData || undefined,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        item?: {
+          id: number | string;
+          title: string;
+          category: string;
+          row_group: number;
+          image_url: string;
+          sort_order: number;
+        };
+      };
+      if (!res.ok || !json.item) {
+        flash('err', json.error || 'Could not add thumbnail.');
+        return;
+      }
+      setPortfolio((prev) => [
+        ...prev,
+        {
+          id: String(json.item!.id),
+          title: json.item!.title,
+          category: json.item!.category,
+          row_group: json.item!.row_group,
+          image_url: json.item!.image_url,
+          sort_order: json.item!.sort_order,
+        },
+      ]);
+      setNewWorkTitle('');
+      setNewWorkUrl('');
+      setNewWorkData(null);
+      setNewWorkFileName('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setNewWorkSort(portfolio.length + 2);
+      broadcastSync('portfolio-add');
+      flash('ok', 'Thumbnail added live to gallery.');
+    } catch {
+      flash('err', 'Could not add thumbnail.');
+    }
+  };
+
+  const handleUpdatePortfolio = async (item: PortfolioItem) => {
+    const safeUrl = normalizeImageUrl(item.image_url);
+    if (!safeUrl) {
+      flash('err', 'Enter a valid image URL or Google Drive share link.');
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: item.title.trim().slice(0, 120),
+          category: item.category.trim().slice(0, 40) || 'Gaming',
+          row_group: [1, 2, 3].includes(Number(item.row_group)) ? Number(item.row_group) : 1,
+          image_url: safeUrl,
+          sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : 0,
+        }),
+      });
+      if (!res.ok) {
+        const json = (await res.json()) as { error?: string };
+        flash('err', json.error || 'Could not update thumbnail.');
+        return;
+      }
+      broadcastSync('portfolio-update');
+      flash('ok', 'Thumbnail saved live.');
+    } catch {
+      flash('err', 'Could not update thumbnail.');
+    }
+  };
+
+  const handleDeletePortfolio = async (id: string) => {
+    const key = `portfolio-${id}`;
+    if (pendingDelete !== key) {
+      setPendingDelete(key);
+      return;
+    }
+    setPendingDelete(null);
+    try {
+      const res = await apiFetch(`/api/admin/portfolio/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        flash('err', 'Could not delete thumbnail.');
+        return;
+      }
+      setPortfolio((prev) => prev.filter((p) => p.id !== id));
+      broadcastSync('portfolio-delete');
+      flash('ok', 'Thumbnail deleted.');
+    } catch {
+      flash('err', 'Could not delete thumbnail.');
+    }
+  };
+
+  const handleAddService = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newService.title.trim() || !newService.description.trim()) {
+      flash('err', 'Service title and description are required.');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/services', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: newService.title.trim().slice(0, 120),
+          description: newService.description.trim().slice(0, 500),
+          icon: newService.icon,
+          service_option: (newService.service_option || newService.title).trim().slice(0, 80),
+          sort_order: Number.isFinite(newService.sort_order)
+            ? newService.sort_order
+            : services.length + 1,
+        }),
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        service?: {
+          id: number | string;
+          title: string;
+          description: string;
+          icon: ServiceItem['icon'];
+          service_option: string;
+          sort_order: number;
+        };
+      };
+      if (!res.ok || !json.service) {
+        flash('err', json.error || 'Could not add service.');
+        return;
+      }
+      setServices((prev) => [
+        ...prev,
+        {
+          id: String(json.service!.id),
+          title: json.service!.title,
+          description: json.service!.description,
+          icon: json.service!.icon,
+          service_option: json.service!.service_option,
+          sort_order: json.service!.sort_order,
+        },
+      ]);
+      setNewService({
+        title: '',
+        description: '',
+        icon: 'sparkles',
+        service_option: '',
+        sort_order: services.length + 2,
+      });
+      broadcastSync('service-add');
+      flash('ok', 'Service added live.');
+    } catch {
+      flash('err', 'Could not add service.');
+    }
+  };
+
+  const handleSaveService = async (svc: ServiceItem) => {
+    if (!svc.title.trim() || !svc.description.trim()) {
+      flash('err', 'Title and description are required.');
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/admin/services/${encodeURIComponent(svc.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: svc.title.trim().slice(0, 120),
+          description: svc.description.trim().slice(0, 500),
+          icon: svc.icon,
+          service_option: (svc.service_option || svc.title).trim().slice(0, 80),
+          sort_order: Number.isFinite(Number(svc.sort_order)) ? Number(svc.sort_order) : 0,
+        }),
+      });
+      if (!res.ok) {
+        flash('err', 'Could not update service.');
+        return;
+      }
+      broadcastSync('service-update');
+      flash('ok', 'Service saved live.');
+    } catch {
+      flash('err', 'Could not update service.');
+    }
+  };
+
+  const handleDeleteService = async (id: string) => {
+    const key = `service-${id}`;
+    if (pendingDelete !== key) {
+      setPendingDelete(key);
+      return;
+    }
+    setPendingDelete(null);
+    try {
+      const res = await apiFetch(`/api/admin/services/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        flash('err', 'Could not delete service.');
+        return;
+      }
+      setServices((prev) => prev.filter((s) => s.id !== id));
+      broadcastSync('service-delete');
+      flash('ok', 'Service deleted.');
+    } catch {
+      flash('err', 'Could not delete service.');
+    }
+  };
+
+  const handleAddFaq = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFaq.question.trim() || !newFaq.answer.trim()) {
+      flash('err', 'Question and answer are required.');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/faqs', {
+        method: 'POST',
+        body: JSON.stringify({
+          question: newFaq.question.trim().slice(0, 240),
+          answer: newFaq.answer.trim().slice(0, 1000),
+          sort_order: Number.isFinite(newFaq.sort_order) ? newFaq.sort_order : faqs.length + 1,
+        }),
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        faq?: { id: number | string; question: string; answer: string; sort_order: number };
+      };
+      if (!res.ok || !json.faq) {
+        flash('err', json.error || 'Could not add FAQ.');
+        return;
+      }
+      setFaqs((prev) => [
+        ...prev,
+        {
+          id: String(json.faq!.id),
+          question: json.faq!.question,
+          answer: json.faq!.answer,
+          sort_order: json.faq!.sort_order,
+        },
+      ]);
+      setNewFaq({ question: '', answer: '', sort_order: faqs.length + 2 });
+      broadcastSync('faq-add');
+      flash('ok', 'FAQ added live.');
+    } catch {
+      flash('err', 'Could not add FAQ.');
+    }
+  };
+
+  const handleSaveFaq = async (faq: FaqItem) => {
+    if (!faq.question.trim() || !faq.answer.trim()) {
+      flash('err', 'Question and answer are required.');
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/admin/faqs/${encodeURIComponent(faq.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          question: faq.question.trim().slice(0, 240),
+          answer: faq.answer.trim().slice(0, 1000),
+          sort_order: Number.isFinite(Number(faq.sort_order)) ? Number(faq.sort_order) : 0,
+        }),
+      });
+      if (!res.ok) {
+        flash('err', 'Could not save FAQ.');
+        return;
+      }
+      broadcastSync('faq-update');
+      flash('ok', 'FAQ saved live.');
+    } catch {
+      flash('err', 'Could not save FAQ.');
+    }
+  };
+
+  const handleDeleteFaq = async (id: string) => {
+    const key = `faq-${id}`;
+    if (pendingDelete !== key) {
+      setPendingDelete(key);
+      return;
+    }
+    setPendingDelete(null);
+    try {
+      const res = await apiFetch(`/api/admin/faqs/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        flash('err', 'Could not delete FAQ.');
+        return;
+      }
+      setFaqs((prev) => prev.filter((f) => f.id !== id));
+      broadcastSync('faq-delete');
+      flash('ok', 'FAQ deleted.');
+    } catch {
+      flash('err', 'Could not delete FAQ.');
+    }
+  };
+
+  const handleOrderStatus = async (order: OrderItem, status: OrderItem['status']) => {
+    try {
+      const res = await apiFetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) {
+        flash('err', 'Could not update order.');
+        return;
+      }
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status } : o)));
+      flash('ok', `Order ${order.order_code} updated.`);
+    } catch {
+      flash('err', 'Could not update order.');
+    }
+  };
+
+  const handleDeleteOrder = async (id: string) => {
+    const key = `order-${id}`;
+    if (pendingDelete !== key) {
+      setPendingDelete(key);
+      return;
+    }
+    setPendingDelete(null);
+    try {
+      const res = await apiFetch(`/api/admin/orders/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        flash('err', 'Could not delete order.');
+        return;
+      }
+      setOrders((prev) => prev.filter((o) => o.id !== id));
+      flash('ok', 'Order deleted.');
+    } catch {
+      flash('err', 'Could not delete order.');
+    }
+  };
+
+  const handleExportOrdersCsv = () => {
+    if (!orders.length) return;
+    const header = ['Order Code', 'Full Name', 'Contact', 'Service', 'Status', 'Created At'];
+    const rows = orders.map((o) => [
+      csvEscape(o.order_code),
+      csvEscape(o.full_name),
+      csvEscape(o.contact),
+      csvEscape(o.service),
+      csvEscape(o.status),
+      csvEscape(formatDate(o.createdAt)),
+    ]);
+    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dkgfx-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false;
+      if (orderSearch.trim()) {
+        const q = orderSearch.toLowerCase();
+        return (
+          o.full_name.toLowerCase().includes(q) ||
+          o.contact.toLowerCase().includes(q) ||
+          o.service.toLowerCase().includes(q) ||
+          o.order_code.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [orders, orderSearch, orderStatusFilter]);
+
+  const filteredPortfolio = useMemo(() => {
+    if (portfolioFilter === 'All') return portfolio;
+    return portfolio.filter((p) => p.category.toLowerCase() === portfolioFilter.toLowerCase());
+  }, [portfolio, portfolioFilter]);
+
+  const availableCategories = siteDraft.categories?.length ? siteDraft.categories : DEFAULT_CATEGORIES;
+
+  if (!authReady) {
+    return (
+      <div className="dk-edge-gradient flex min-h-screen items-center justify-center p-6 text-sm text-neutral-500">
+        Checking access...
+      </div>
+    );
+  }
+
+  // Strictly PASSWORD ONLY login (NO Google login, NO email, NO Firebase Console)
+  if (!authenticated) {
+    return (
+      <div className="dk-edge-gradient flex min-h-screen flex-col items-center justify-center px-5 py-12">
+        <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white p-7 sm:p-8">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-200 bg-neutral-50">
+            <Lock className="h-4 w-4 text-neutral-900" />
+          </div>
+          <h1 className="mt-5 text-xl font-semibold tracking-tight text-neutral-950">
+            {setupRequired ? 'Set Admin Password' : 'DK GFX Admin'}
+          </h1>
+          <p className="mt-1.5 text-sm leading-relaxed text-neutral-500">
+            {setupRequired
+              ? 'Create your admin password once. No email or Google login needed.'
+              : 'Enter your admin password to edit everything live.'}
+          </p>
+
+          <form onSubmit={handlePasswordAuth} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="admin-pw" className="block text-xs font-medium text-neutral-700">
+                {setupRequired ? 'New Password' : 'Password'}
+              </label>
+              <input
+                id="admin-pw"
+                type="password"
+                required
+                autoFocus
+                autoComplete={setupRequired ? 'new-password' : 'current-password'}
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder={setupRequired ? 'At least 8 characters' : 'Enter password'}
+                className="mt-1.5 h-11 w-full rounded-lg border border-neutral-200 bg-white px-3.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
+              />
+            </div>
+
+            {setupRequired && (
+              <div>
+                <label htmlFor="admin-pw-confirm" className="block text-xs font-medium text-neutral-700">
+                  Confirm Password
+                </label>
+                <input
+                  id="admin-pw-confirm"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Repeat password"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-neutral-200 bg-white px-3.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
+                />
+              </div>
+            )}
+
+            {authError && (
+              <p role="alert" className="rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2 text-xs font-medium text-neutral-900">
+                {authError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="h-11 w-full rounded-lg bg-neutral-950 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
+            >
+              {authSubmitting
+                ? 'Please wait...'
+                : setupRequired
+                ? 'Save Password & Enter'
+                : 'Sign In'}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={onBackToSite}
+            className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-950"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Return to portfolio
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const tabs: { id: AdminTab; label: string; icon: React.ReactNode; count?: number }[] = [
+    { id: 'orders', label: 'Orders', icon: <Inbox className="h-4 w-4" />, count: orders.length },
+    { id: 'content', label: 'Edit Everything', icon: <FileText className="h-4 w-4" /> },
+    { id: 'portfolio', label: 'Portfolio', icon: <ImageIcon className="h-4 w-4" />, count: portfolio.length },
+    { id: 'categories', label: 'Categories', icon: <Tag className="h-4 w-4" />, count: availableCategories.length },
+    { id: 'services', label: 'Services', icon: <Layers className="h-4 w-4" />, count: services.length },
+    { id: 'faqs', label: 'FAQ', icon: <HelpCircle className="h-4 w-4" />, count: faqs.length },
+    { id: 'security', label: 'Security', icon: <Shield className="h-4 w-4" /> },
+  ];
+
+  const inputCls =
+    'mt-1 h-10 w-full rounded-lg border border-neutral-200 bg-neutral-50/60 px-3 text-sm font-normal text-neutral-950 focus:border-neutral-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-950/10';
+  const toggleCls =
+    'inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-700 select-none';
+
+  return (
+    <div className="dk-edge-gradient min-h-screen text-neutral-950">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-neutral-200 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-4">
+            <span className="whitespace-nowrap text-[15px] font-semibold tracking-tight text-neutral-950">
+              {siteDraft.brandName || 'DK GFX'} Admin
+            </span>
+            {notice && (
+              <span
+                role="status"
+                className={`hidden truncate text-xs font-medium sm:inline-flex sm:items-center sm:gap-1 ${
+                  notice.kind === 'ok' ? 'text-neutral-900' : 'text-neutral-700 underline'
+                }`}
+              >
+                {notice.kind === 'ok' && <Check className="h-3.5 w-3.5" />}
+                {notice.text}
+              </span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onBackToSite}
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              View Site
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-neutral-950 px-3 text-xs font-medium text-white hover:bg-neutral-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {notice && (
+        <div
+          role="status"
+          className="border-b border-neutral-300 bg-neutral-950 px-4 py-2 text-center text-xs font-medium text-white sm:hidden"
+        >
+          {notice.text}
+        </div>
+      )}
+
+      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[230px_1fr]">
+        <aside className="flex gap-1.5 overflow-x-auto pb-2 lg:sticky lg:top-22 lg:flex-col lg:self-start lg:overflow-visible lg:pb-0">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  setPendingDelete(null);
+                }}
+                className={`flex h-10 shrink-0 items-center justify-between gap-3 whitespace-nowrap rounded-lg px-3.5 text-left text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-neutral-950 text-white'
+                    : 'text-neutral-600 hover:bg-neutral-200/70 hover:text-neutral-950'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {tab.icon}
+                  {tab.label}
+                </span>
+                {typeof tab.count === 'number' && (
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'text-white/75' : 'text-neutral-400'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </aside>
+
+        <main className="min-w-0">
+          {/* ORDERS TAB */}
+          {activeTab === 'orders' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-semibold tracking-tight text-neutral-950">Client Orders</h2>
+                  <p className="text-xs text-neutral-500">
+                    Orders sync directly from your website and stay protected by your admin password.
+                  </p>
+                </div>
+                {orders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportOrdersCsv}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  { label: 'Total Orders', value: orders.length },
+                  { label: 'New', value: orders.filter((o) => o.status === 'new').length },
+                  { label: 'In Progress', value: orders.filter((o) => o.status === 'in_progress').length },
+                  { label: 'Completed', value: orders.filter((o) => o.status === 'completed').length },
+                ].map((s) => (
+                  <div key={s.label} className="rounded-xl border border-neutral-200 bg-white px-4 py-3">
+                    <p className="font-mono text-xl font-semibold tabular-nums text-neutral-950">
+                      {s.value}
+                    </p>
+                    <p className="text-[11px] text-neutral-500">{s.label}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search name, contact, service, or code..."
+                  className="h-9 min-w-[220px] flex-1 rounded-lg border border-neutral-200 bg-white px-3 text-xs"
+                />
+                <select
+                  value={orderStatusFilter}
+                  onChange={(e) => setOrderStatusFilter(e.target.value as 'all' | OrderItem['status'])}
+                  className="h-9 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800"
+                >
+                  <option value="all">All statuses</option>
+                  <option value="new">New</option>
+                  <option value="in_progress">In progress</option>
+                  <option value="completed">Completed</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
+
+              {filteredOrders.length === 0 ? (
+                <div className="rounded-2xl border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500">
+                  {orders.length === 0 ? 'No orders received yet.' : 'No orders match your filter.'}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredOrders.map((order) => {
+                    const delKey = `order-${order.id}`;
+                    return (
+                      <div key={order.id} className="rounded-2xl border border-neutral-200 bg-white p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-semibold text-neutral-950">
+                              {order.full_name}
+                              <span className="ml-2 font-mono text-xs font-normal text-neutral-400">
+                                {order.order_code}
+                              </span>
+                            </p>
+                            <p className="mt-1 text-xs text-neutral-500">
+                              {order.contact} · {order.service} · {formatDate(order.createdAt)}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={order.status}
+                              onChange={(e) =>
+                                handleOrderStatus(order, e.target.value as OrderItem['status'])
+                              }
+                              className="h-9 rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-800"
+                            >
+                              <option value="new">New</option>
+                              <option value="in_progress">In progress</option>
+                              <option value="completed">Completed</option>
+                              <option value="archived">Archived</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteOrder(order.id)}
+                              className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                                pendingDelete === delKey
+                                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                                  : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'
+                              }`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {pendingDelete === delKey ? 'Confirm' : ''}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* EDIT EVERYTHING TAB */}
+          {activeTab === 'content' && (
+            <form onSubmit={(e) => handleSaveSiteConfig(e)} className="space-y-5">
+              <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 px-5 py-4 backdrop-blur-md">
+                <div>
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                    Edit Everything
+                  </h2>
+                  <p className="text-xs text-neutral-500">
+                    Every update saves directly to your server and syncs live to the public portfolio.
+                  </p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingSite}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingSite ? 'Saving...' : 'Save All Changes'}
+                </button>
+              </div>
+
+              {/* Brand & Navigation */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h3 className="text-sm font-semibold text-neutral-950">Brand & Top Navigation</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700">Brand Name<input type="text" maxLength={80} value={siteDraft.brandName} onChange={(e) => setSiteDraft({ ...siteDraft, brandName: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Designer Name<input type="text" maxLength={80} value={siteDraft.designerName} onChange={(e) => setSiteDraft({ ...siteDraft, designerName: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Header CTA Button<input type="text" maxLength={60} value={siteDraft.navCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navCtaLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link 1 (Gallery)<input type="text" maxLength={40} value={siteDraft.navWorkLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navWorkLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link 2 (Services)<input type="text" maxLength={40} value={siteDraft.navServicesLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navServicesLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link 3 (FAQ)<input type="text" maxLength={40} value={siteDraft.navFaqLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navFaqLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Instagram Handle<input type="text" maxLength={80} value={siteDraft.instagramHandle} onChange={(e) => setSiteDraft({ ...siteDraft, instagramHandle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Instagram URL<input type="url" maxLength={300} value={siteDraft.instagramUrl} onChange={(e) => setSiteDraft({ ...siteDraft, instagramUrl: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Hero Section */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h3 className="text-sm font-semibold text-neutral-950">Hero Section</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Top Badge / Kicker<input type="text" maxLength={120} value={siteDraft.heroBadge} onChange={(e) => setSiteDraft({ ...siteDraft, heroBadge: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Headline Part 1 (Black)<input type="text" maxLength={120} value={siteDraft.heroTitleBefore} onChange={(e) => setSiteDraft({ ...siteDraft, heroTitleBefore: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Accent Word (Grey)<input type="text" maxLength={80} value={siteDraft.heroTitleAccent} onChange={(e) => setSiteDraft({ ...siteDraft, heroTitleAccent: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Headline Part 2 (Black)<input type="text" maxLength={120} value={siteDraft.heroTitleAfter} onChange={(e) => setSiteDraft({ ...siteDraft, heroTitleAfter: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Hero Description<textarea rows={2} maxLength={500} value={siteDraft.heroDescription} onChange={(e) => setSiteDraft({ ...siteDraft, heroDescription: e.target.value })} className="mt-1 w-full rounded-lg border border-neutral-200 bg-neutral-50/60 px-3 py-2 text-sm font-normal focus:border-neutral-950 focus:bg-white focus:outline-none" /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Primary Button Text<input type="text" maxLength={60} value={siteDraft.heroPrimaryCta} onChange={(e) => setSiteDraft({ ...siteDraft, heroPrimaryCta: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Secondary Button Text<input type="text" maxLength={60} value={siteDraft.heroSecondaryCta} onChange={(e) => setSiteDraft({ ...siteDraft, heroSecondaryCta: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Scroll Hint Text<input type="text" maxLength={100} value={siteDraft.heroScrollHint} onChange={(e) => setSiteDraft({ ...siteDraft, heroScrollHint: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Gallery & Animation */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">Gallery & Scroll Animation</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.scrollParallaxEnabled} onChange={(e) => setSiteDraft({ ...siteDraft, scrollParallaxEnabled: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Enable scroll parallax glide
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700">Gallery Eyebrow<input type="text" maxLength={80} value={siteDraft.workEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, workEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Gallery Heading<input type="text" maxLength={120} value={siteDraft.workHeading} onChange={(e) => setSiteDraft({ ...siteDraft, workHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Marquee Speed (10–120 px/s)<input type="number" min={10} max={120} value={siteDraft.marqueeSpeed} onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(120, Number(e.target.value) || 36)) })} className={`${inputCls} font-mono tabular-nums`} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Gallery Helper Hint<input type="text" maxLength={200} value={siteDraft.workHint} onChange={(e) => setSiteDraft({ ...siteDraft, workHint: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Statistics Strip */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">Statistics Cards</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showStats} onChange={(e) => setSiteDraft({ ...siteDraft, showStats: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show on site
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {siteDraft.stats.map((st, idx) => (
+                    <div key={idx} className="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                      <input type="text" maxLength={40} value={st.value} placeholder="Value" onChange={(e) => {
+                        const next = [...siteDraft.stats];
+                        next[idx] = { ...next[idx], value: e.target.value };
+                        setSiteDraft({ ...siteDraft, stats: next });
+                      }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 font-mono text-sm tabular-nums" />
+                      <input type="text" maxLength={80} value={st.label} placeholder="Label" onChange={(e) => {
+                        const next = [...siteDraft.stats];
+                        next[idx] = { ...next[idx], label: e.target.value };
+                        setSiteDraft({ ...siteDraft, stats: next });
+                      }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 text-xs" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Services Text */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">Services Section Text</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showServices} onChange={(e) => setSiteDraft({ ...siteDraft, showServices: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show on site
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.servicesEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, servicesEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.servicesHeading} onChange={(e) => setSiteDraft({ ...siteDraft, servicesHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.servicesSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, servicesSubtitle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Card Action Label<input type="text" maxLength={60} value={siteDraft.serviceCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, serviceCtaLabel: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* FAQ Text */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">FAQ Section Text</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showFaq} onChange={(e) => setSiteDraft({ ...siteDraft, showFaq: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show on site
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.faqEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, faqEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.faqHeading} onChange={(e) => setSiteDraft({ ...siteDraft, faqHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.faqSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, faqSubtitle: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Order Form Text */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">Order Form Section</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showOrder} onChange={(e) => setSiteDraft({ ...siteDraft, showOrder: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show on site
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.orderEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, orderEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.orderHeading} onChange={(e) => setSiteDraft({ ...siteDraft, orderHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Submit Button<input type="text" maxLength={60} value={siteDraft.orderButtonText} onChange={(e) => setSiteDraft({ ...siteDraft, orderButtonText: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle<input type="text" maxLength={300} value={siteDraft.orderSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, orderSubtitle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Name Label<input type="text" maxLength={60} value={siteDraft.orderNameLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderNameLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Name Placeholder<input type="text" maxLength={100} value={siteDraft.orderNamePlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderNamePlaceholder: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Service Label<input type="text" maxLength={60} value={siteDraft.orderServiceLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderServiceLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Contact Label<input type="text" maxLength={80} value={siteDraft.orderContactLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderContactLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Contact Placeholder<input type="text" maxLength={100} value={siteDraft.orderContactPlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderContactPlaceholder: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h3 className="text-sm font-semibold text-neutral-950">Footer</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700">Tagline<input type="text" maxLength={200} value={siteDraft.footerTagline} onChange={(e) => setSiteDraft({ ...siteDraft, footerTagline: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Copyright Text<input type="text" maxLength={120} value={siteDraft.footerCopyright} onChange={(e) => setSiteDraft({ ...siteDraft, footerCopyright: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Back to Top Label<input type="text" maxLength={40} value={siteDraft.footerBackToTopLabel} onChange={(e) => setSiteDraft({ ...siteDraft, footerBackToTopLabel: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* PORTFOLIO TAB */}
+          {activeTab === 'portfolio' && (
+            <section className="space-y-6">
+              <form onSubmit={handleAddPortfolio} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div>
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Thumbnail</h2>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Upload an image file (PNG/JPG/WEBP) or paste any image URL or Google Drive share link.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <input type="text" maxLength={120} placeholder="Title (e.g. GTA VI Heist)" value={newWorkTitle} onChange={(e) => setNewWorkTitle(e.target.value)} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <select value={newWorkCategory} onChange={(e) => setNewWorkCategory(e.target.value)} className="h-10 rounded-lg border border-neutral-200 bg-white px-3 text-sm">
+                    {availableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <select value={newWorkRow} onChange={(e) => setNewWorkRow(Number(e.target.value))} className="h-10 rounded-lg border border-neutral-200 bg-white px-3 text-sm">
+                    <option value={1}>Row 1 (Left)</option>
+                    <option value={2}>Row 2 (Right)</option>
+                    <option value={3}>Row 3 (Left)</option>
+                  </select>
+                  <input type="number" placeholder="Sort order" value={newWorkSort} onChange={(e) => setNewWorkSort(Number(e.target.value))} className="h-10 rounded-lg border border-neutral-200 px-3 font-mono text-sm tabular-nums" />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleNewImageFile}
+                    className="hidden"
+                    id="work-upload-file"
+                  />
+                  <label
+                    htmlFor="work-upload-file"
+                    className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-4 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {newWorkFileName ? newWorkFileName : 'Upload Image'}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={1000}
+                    placeholder="Or paste https://... or Google Drive file link"
+                    value={newWorkUrl}
+                    onChange={(e) => {
+                      setNewWorkUrl(e.target.value);
+                      if (e.target.value) {
+                        setNewWorkData(null);
+                        setNewWorkFileName('');
+                      }
+                    }}
+                    className="h-10 min-w-[240px] flex-1 rounded-lg border border-neutral-200 px-3 text-sm"
+                  />
+                </div>
+                <button type="submit" className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <Plus className="h-4 w-4" />
+                  Add to Gallery
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {['All', ...availableCategories].map((cat) => (
+                  <button key={cat} type="button" onClick={() => setPortfolioFilter(cat)} className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${portfolioFilter === cat ? 'bg-neutral-950 text-white' : 'border border-neutral-200 bg-white text-neutral-600 hover:text-neutral-950'}`}>
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {filteredPortfolio.map((item) => {
+                  const delKey = `portfolio-${item.id}`;
+                  return (
+                    <div key={item.id} className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+                      <div className="relative aspect-video w-full overflow-hidden bg-neutral-100">
+                        <img src={item.image_url} alt={item.title || 'Portfolio item'} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                      </div>
+                      <div className="space-y-2.5 p-4">
+                        <input type="text" maxLength={120} value={item.title} onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, title: e.target.value } : p)))} className="h-9 w-full rounded-lg border border-neutral-200 px-3 text-sm" />
+                        <input type="text" maxLength={1000} value={item.image_url} placeholder="Image URL or Google Drive link" onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, image_url: e.target.value } : p)))} className="h-9 w-full rounded-lg border border-neutral-200 px-3 text-xs text-neutral-600" />
+                        <div className="grid grid-cols-3 gap-2">
+                          <select value={item.category} onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, category: e.target.value } : p)))} className="h-9 rounded-lg border border-neutral-200 bg-white px-2 text-xs">
+                            {availableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                          <select value={item.row_group} onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, row_group: Number(e.target.value) } : p)))} className="h-9 rounded-lg border border-neutral-200 bg-white px-2 text-xs">
+                            <option value={1}>Row 1</option>
+                            <option value={2}>Row 2</option>
+                            <option value={3}>Row 3</option>
+                          </select>
+                          <input type="number" value={item.sort_order} onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, sort_order: Number(e.target.value) } : p)))} className="h-9 rounded-lg border border-neutral-200 px-2 font-mono text-xs tabular-nums" />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <button type="button" onClick={() => handleUpdatePortfolio(item)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-neutral-950 px-3.5 text-xs font-medium text-white hover:bg-neutral-800">
+                            <Save className="h-3.5 w-3.5" />
+                            Save
+                          </button>
+                          <button type="button" onClick={() => handleDeletePortfolio(item.id)} className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium ${pendingDelete === delKey ? 'border-neutral-950 bg-neutral-950 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {pendingDelete === delKey ? 'Confirm' : 'Delete'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* CATEGORIES TAB */}
+          {activeTab === 'categories' && (
+            <section className="space-y-4">
+              <div className="rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Gallery Categories</h2>
+                <p className="mt-1 text-xs text-neutral-500">
+                  Add, rename, or remove filter tabs shown above your 3-row gallery.
+                </p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <input type="text" maxLength={40} value={newCategoryName} onChange={(e) => setNewCategoryName(e.target.value)} placeholder="New category (e.g. Esports)" className="h-10 min-w-[200px] flex-1 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = newCategoryName.trim();
+                      if (!val) return;
+                      setNewCategoryName('');
+                      void handleSaveCategories([...availableCategories, val]);
+                    }}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-4 text-xs font-medium text-white hover:bg-neutral-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Category
+                  </button>
+                </div>
+                <div className="mt-5 space-y-2.5">
+                  {availableCategories.map((cat, idx) => (
+                    <div key={`${cat}-${idx}`} className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-neutral-50 p-2.5">
+                      <input type="text" maxLength={40} value={cat} onChange={(e) => {
+                        const next = [...availableCategories];
+                        next[idx] = e.target.value;
+                        setSiteDraft({ ...siteDraft, categories: next });
+                      }} className="h-9 flex-1 rounded-lg border border-neutral-200 bg-white px-3 text-sm" />
+                      <button type="button" onClick={() => handleSaveCategories(availableCategories.filter((_, i) => i !== idx))} className="inline-flex h-9 items-center justify-center rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-600 hover:bg-neutral-100">
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <button type="button" onClick={() => handleSaveCategories(availableCategories)} className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <Save className="h-3.5 w-3.5" />
+                  Save Order & Names
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* SERVICES TAB */}
+          {activeTab === 'services' && (
+            <section className="space-y-5">
+              <form onSubmit={handleAddService} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Service</h2>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <input type="text" maxLength={120} placeholder="Service title" value={newService.title} onChange={(e) => setNewService({ ...newService, title: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="text" maxLength={80} placeholder="Order dropdown label" value={newService.service_option} onChange={(e) => setNewService({ ...newService, service_option: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <select value={newService.icon} onChange={(e) => setNewService({ ...newService, icon: e.target.value as ServiceItem['icon'] })} className="h-10 rounded-lg border border-neutral-200 bg-white px-3 text-sm">
+                    <option value="sparkles">Sparkles Icon</option>
+                    <option value="gamepad">Gamepad Icon</option>
+                    <option value="cube">3D Cube Icon</option>
+                    <option value="layers">Layers Icon</option>
+                  </select>
+                  <input type="number" placeholder="Sort order" value={newService.sort_order} onChange={(e) => setNewService({ ...newService, sort_order: Number(e.target.value) })} className="h-10 rounded-lg border border-neutral-200 px-3 font-mono text-sm tabular-nums" />
+                </div>
+                <textarea rows={2} maxLength={500} placeholder="Service description" value={newService.description} onChange={(e) => setNewService({ ...newService, description: e.target.value })} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                <button type="submit" className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <Plus className="h-4 w-4" />
+                  Add Service
+                </button>
+              </form>
+
+              <div className="space-y-3">
+                {services.map((svc) => {
+                  const delKey = `service-${svc.id}`;
+                  return (
+                    <div key={svc.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <input type="text" maxLength={120} value={svc.title} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, title: e.target.value } : s)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm font-medium" />
+                        <input type="text" maxLength={80} value={svc.service_option} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, service_option: e.target.value } : s)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-xs" />
+                        <select value={svc.icon} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, icon: e.target.value as ServiceItem['icon'] } : s)))} className="h-9 rounded-lg border border-neutral-200 bg-white px-2.5 text-xs">
+                          <option value="sparkles">Sparkles</option>
+                          <option value="gamepad">Gamepad</option>
+                          <option value="cube">Cube</option>
+                          <option value="layers">Layers</option>
+                        </select>
+                        <input type="number" value={svc.sort_order} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, sort_order: Number(e.target.value) } : s)))} className="h-9 rounded-lg border border-neutral-200 px-3 font-mono text-xs tabular-nums" />
+                      </div>
+                      <textarea rows={2} maxLength={500} value={svc.description} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, description: e.target.value } : s)))} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                      <div className="flex items-center justify-between">
+                        <button type="button" onClick={() => handleSaveService(svc)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-neutral-950 px-4 text-xs font-medium text-white hover:bg-neutral-800">
+                          <Save className="h-3.5 w-3.5" />
+                          Save
+                        </button>
+                        <button type="button" onClick={() => handleDeleteService(svc.id)} className={`inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium ${pendingDelete === delKey ? 'border-neutral-950 bg-neutral-950 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {pendingDelete === delKey ? 'Confirm' : 'Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* FAQ TAB */}
+          {activeTab === 'faqs' && (
+            <section className="space-y-5">
+              <form onSubmit={handleAddFaq} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add FAQ</h2>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_110px]">
+                  <input type="text" maxLength={240} placeholder="Question" value={newFaq.question} onChange={(e) => setNewFaq({ ...newFaq, question: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="number" placeholder="Order" value={newFaq.sort_order} onChange={(e) => setNewFaq({ ...newFaq, sort_order: Number(e.target.value) })} className="h-10 rounded-lg border border-neutral-200 px-3 font-mono text-sm tabular-nums" />
+                </div>
+                <textarea rows={2} maxLength={1000} placeholder="Answer" value={newFaq.answer} onChange={(e) => setNewFaq({ ...newFaq, answer: e.target.value })} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                <button type="submit" className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <Plus className="h-4 w-4" />
+                  Add FAQ
+                </button>
+              </form>
+
+              <div className="space-y-3">
+                {faqs.map((faq) => {
+                  const delKey = `faq-${faq.id}`;
+                  return (
+                    <div key={faq.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_100px]">
+                        <input type="text" maxLength={240} value={faq.question} onChange={(e) => setFaqs((prev) => prev.map((f) => (f.id === faq.id ? { ...f, question: e.target.value } : f)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm font-medium" />
+                        <input type="number" value={faq.sort_order} onChange={(e) => setFaqs((prev) => prev.map((f) => (f.id === faq.id ? { ...f, sort_order: Number(e.target.value) } : f)))} className="h-9 rounded-lg border border-neutral-200 px-3 font-mono text-xs tabular-nums" />
+                      </div>
+                      <textarea rows={2} maxLength={1000} value={faq.answer} onChange={(e) => setFaqs((prev) => prev.map((f) => (f.id === faq.id ? { ...f, answer: e.target.value } : f)))} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                      <div className="flex items-center justify-between">
+                        <button type="button" onClick={() => handleSaveFaq(faq)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-neutral-950 px-4 text-xs font-medium text-white hover:bg-neutral-800">
+                          <Save className="h-3.5 w-3.5" />
+                          Save
+                        </button>
+                        <button type="button" onClick={() => handleDeleteFaq(faq.id)} className={`inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium ${pendingDelete === delKey ? 'border-neutral-950 bg-neutral-950 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {pendingDelete === delKey ? 'Confirm' : 'Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* SECURITY TAB */}
+          {activeTab === 'security' && (
+            <section className="space-y-5">
+              {envManaged ? (
+                <div className="max-w-md rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Admin Password</h2>
+                  <p className="mt-1.5 text-xs text-neutral-500">
+                    Your admin password is managed by the server environment secret (ADMIN_PASSWORD).
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleChangePassword} className="max-w-md space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Change Admin Password</h2>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Current Password
+                    <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
+                  </label>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    New Password
+                    <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" className={inputCls} />
+                  </label>
+                  <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                    <Save className="h-3.5 w-3.5" />
+                    Update Password
+                  </button>
+                </form>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

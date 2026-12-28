@@ -1,0 +1,182 @@
+{
+  "entities": {
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Global editable portfolio settings, copy, animation controls, visibility toggles, stats, and dynamic categories.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "maxLength": 80 },
+        "designerName": { "type": "string", "maxLength": 80 },
+        "instagramHandle": { "type": "string", "maxLength": 80 },
+        "instagramUrl": { "type": "string", "maxLength": 300 },
+        "navWorkLabel": { "type": "string", "maxLength": 40 },
+        "navServicesLabel": { "type": "string", "maxLength": 40 },
+        "navFaqLabel": { "type": "string", "maxLength": 40 },
+        "navCtaLabel": { "type": "string", "maxLength": 60 },
+        "heroBadge": { "type": "string", "maxLength": 120 },
+        "heroTitleBefore": { "type": "string", "maxLength": 120 },
+        "heroTitleAccent": { "type": "string", "maxLength": 80 },
+        "heroTitleAfter": { "type": "string", "maxLength": 120 },
+        "heroTitleLine1": { "type": "string", "maxLength": 160 },
+        "heroTitleLine2": { "type": "string", "maxLength": 160 },
+        "heroDescription": { "type": "string", "maxLength": 500 },
+        "heroPrimaryCta": { "type": "string", "maxLength": 60 },
+        "heroSecondaryCta": { "type": "string", "maxLength": 60 },
+        "heroScrollHint": { "type": "string", "maxLength": 100 },
+        "showStats": { "type": "boolean" },
+        "stats": { "type": "array" },
+        "categories": { "type": "array" },
+        "workEyebrow": { "type": "string", "maxLength": 80 },
+        "workHeading": { "type": "string", "maxLength": 120 },
+        "workSubtitle": { "type": "string", "maxLength": 300 },
+        "workHint": { "type": "string", "maxLength": 200 },
+        "marqueeSpeed": { "type": "number" },
+        "scrollParallaxEnabled": { "type": "boolean" },
+        "showServices": { "type": "boolean" },
+        "servicesEyebrow": { "type": "string", "maxLength": 80 },
+        "servicesHeading": { "type": "string", "maxLength": 120 },
+        "servicesSubtitle": { "type": "string", "maxLength": 300 },
+        "serviceCtaLabel": { "type": "string", "maxLength": 60 },
+        "showFaq": { "type": "boolean" },
+        "faqEyebrow": { "type": "string", "maxLength": 80 },
+        "faqHeading": { "type": "string", "maxLength": 120 },
+        "faqSubtitle": { "type": "string", "maxLength": 300 },
+        "showOrder": { "type": "boolean" },
+        "orderEyebrow": { "type": "string", "maxLength": 80 },
+        "orderHeading": { "type": "string", "maxLength": 120 },
+        "orderSubtitle": { "type": "string", "maxLength": 300 },
+        "orderNameLabel": { "type": "string", "maxLength": 60 },
+        "orderNamePlaceholder": { "type": "string", "maxLength": 100 },
+        "orderContactLabel": { "type": "string", "maxLength": 80 },
+        "orderContactPlaceholder": { "type": "string", "maxLength": 100 },
+        "orderServiceLabel": { "type": "string", "maxLength": 60 },
+        "orderButtonText": { "type": "string", "maxLength": 60 },
+        "footerTagline": { "type": "string", "maxLength": 200 },
+        "footerCopyright": { "type": "string", "maxLength": 120 },
+        "footerBackToTopLabel": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "brandName",
+        "designerName",
+        "marqueeSpeed",
+        "scrollParallaxEnabled",
+        "showStats",
+        "showServices",
+        "showFaq",
+        "showOrder",
+        "stats",
+        "categories",
+        "updatedAt"
+      ]
+    },
+    "PortfolioItem": {
+      "title": "PortfolioItem",
+      "description": "Public thumbnail showcase item rendered in the 3-row infinite parallax marquee.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "row_group": { "type": "number" },
+        "image_url": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "^(https?://|/uploads/)" },
+        "sort_order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "row_group", "image_url", "sort_order", "createdAt", "updatedAt"]
+    },
+    "ServiceItem": {
+      "title": "ServiceItem",
+      "description": "Public service card displayed under What I Offer and selectable in the Order form.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "icon": { "type": "string", "enum": ["gamepad", "cube", "layers", "sparkles"] },
+        "service_option": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sort_order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "icon", "service_option", "sort_order", "createdAt", "updatedAt"]
+    },
+    "FaqItem": {
+      "title": "FaqItem",
+      "description": "Public FAQ accordion item displayed on the portfolio page.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "answer": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "sort_order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["question", "answer", "sort_order", "createdAt", "updatedAt"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Client project order containing PII. Public create only; reads, updates, and deletes are restricted to verified admins.",
+      "type": "object",
+      "properties": {
+        "order_code": { "type": "string", "minLength": 5, "maxLength": 20, "pattern": "^DK-[A-Z0-9]{4,12}$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "contact": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "service": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["new", "in_progress", "completed", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["order_code", "full_name", "contact", "service", "status", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Delegated admin record allowing access to CMS writes and client orders.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "createdAt"]
+    },
+    "AdminLock": {
+      "title": "AdminLock",
+      "description": "Immutable claim-once document storing the admin owner Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Single global portfolio settings document (main). Public get, admin write."
+    },
+    "/portfolio/{itemId}": {
+      "schema": { "$ref": "#/entities/PortfolioItem" },
+      "description": "Public showcase thumbnails. Public get/list, admin write."
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServiceItem" },
+      "description": "Public service offerings. Public get/list, admin write."
+    },
+    "/faqs/{faqId}": {
+      "schema": { "$ref": "#/entities/FaqItem" },
+      "description": "Public FAQ items. Public get/list, admin write."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "PII-isolated client orders. Public create (status forced to new), admin-only get/list/update/delete."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Delegated admin registry. Self/admin get, admin-only list/write."
+    },
+    "/adminLock/{lockId}": {
+      "schema": { "$ref": "#/entities/AdminLock" },
+      "description": "Claim-once immutable owner UID lock (owner). Public get, single create only."
+    }
+  }
+}
