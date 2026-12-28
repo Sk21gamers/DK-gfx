@@ -1,41 +1,40 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Instagram, Menu, Phone, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ArrowRight,
+  Box,
+  Check,
+  ChevronDown,
+  Gamepad2,
+  Instagram,
+  Layers,
+  Menu,
+  Phone,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import MarqueeRow from './MarqueeRow';
 import Lightbox from './Lightbox';
+import CloudImage from './CloudImage';
+import { submitOrderCloud, subscribePublicPortfolio } from '../lib/cms';
 import {
+  DEFAULT_FAQS,
   DEFAULT_PORTFOLIO_ITEMS,
   DEFAULT_SECTION_ORDER,
+  DEFAULT_SERVICES,
   DEFAULT_SITE_CONFIG,
   DEFAULT_TESTIMONIALS,
   DK_LOGO_URL,
   buildWhatsAppUrl,
   mergeSiteConfig,
 } from '../lib/defaults';
-import type { PortfolioItem, SectionId, SiteConfig, TestimonialItem } from '../types';
-
-interface PortfolioApiResponse {
-  siteConfig?: Partial<SiteConfig>;
-  categories?: string[];
-  portfolio?: Array<{
-    id: number | string;
-    title?: string;
-    category?: string;
-    row_group?: number;
-    image_url?: string;
-    sort_order?: number;
-  }>;
-  testimonials?: Array<{
-    id: number | string;
-    client_name?: string;
-    client_role?: string;
-    rating?: number;
-    review_text?: string;
-    avatar_url?: string;
-    is_sample?: number;
-    sort_order?: number;
-  }>;
-  version?: number;
-}
+import type {
+  FaqItem,
+  PortfolioItem,
+  SectionId,
+  ServiceItem,
+  SiteConfig,
+  TestimonialItem,
+} from '../types';
 
 function WhatsAppIcon({ className }: { className?: string }) {
   return (
@@ -101,7 +100,14 @@ export default function PortfolioClient() {
   const [config, setConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
   const [portfolioItems, setPortfolioItems] = useState<PortfolioItem[]>(DEFAULT_PORTFOLIO_ITEMS);
   const [testimonials, setTestimonials] = useState<TestimonialItem[]>(DEFAULT_TESTIMONIALS);
+  const [services, setServices] = useState<ServiceItem[]>(DEFAULT_SERVICES);
+  const [faqs, setFaqs] = useState<FaqItem[]>(DEFAULT_FAQS);
   const [loading, setLoading] = useState(true);
+  const [activeCategory, setActiveCategory] = useState('All');
+  const [openFaqId, setOpenFaqId] = useState<string | null>(null);
+  const [orderForm, setOrderForm] = useState({ fullName: '', contact: '', service: '' });
+  const [orderSubmitting, setOrderSubmitting] = useState(false);
+  const [orderResult, setOrderResult] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [lightboxState, setLightboxState] = useState<{
     items: PortfolioItem[];
     index: number;
@@ -110,92 +116,20 @@ export default function PortfolioClient() {
 
   const heroInnerRef = useRef<HTMLDivElement | null>(null);
 
-  const fetchPortfolioData = useCallback(async () => {
-    try {
-      const res = await fetch('/api/portfolio-data', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as PortfolioApiResponse;
-
-      if (data.siteConfig) {
-        setConfig(
-          mergeSiteConfig({
-            ...data.siteConfig,
-            categories: Array.isArray(data.categories)
-              ? data.categories
-              : data.siteConfig.categories,
-          })
-        );
-      }
-
-      if (Array.isArray(data.portfolio)) {
-        const rows: PortfolioItem[] = data.portfolio.map((row) => ({
-          id: String(row.id),
-          title: String(row.title ?? ''),
-          category: String(row.category ?? ''),
-          row_group: [1, 2, 3].includes(Number(row.row_group)) ? Number(row.row_group) : 1,
-          image_url: String(row.image_url ?? ''),
-          sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
-        }));
-        setPortfolioItems(rows);
-      }
-
-      if (Array.isArray(data.testimonials)) {
-        const rows: TestimonialItem[] = data.testimonials.map((row) => ({
-          id: String(row.id),
-          client_name: String(row.client_name ?? ''),
-          client_role: String(row.client_role ?? ''),
-          rating: Math.min(5, Math.max(1, Number(row.rating || 5))),
-          review_text: String(row.review_text ?? ''),
-          avatar_url: String(row.avatar_url ?? ''),
-          is_sample: Number(row.is_sample || 0),
-          sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
-        }));
-        setTestimonials(rows);
-      }
-    } catch (err) {
-      console.error('Failed to load portfolio data:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  // Load initial data + live real-time sync via SSE, BroadcastChannel, and focus refresh
+  // Real-time Cloud Firestore sync (works across all phones, browsers, and redeploys)
   useEffect(() => {
-    void fetchPortfolioData();
-
-    let source: EventSource | null = null;
-    try {
-      source = new EventSource('/api/portfolio-events');
-      source.addEventListener('update', () => {
-        void fetchPortfolioData();
-      });
-    } catch {
-      // Fallback handled by BroadcastChannel & focus listener
-    }
-
-    let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      channel = new BroadcastChannel('dkgfx-portfolio-sync');
-      channel.onmessage = () => {
-        void fetchPortfolioData();
-      };
-    }
-
-    const onVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void fetchPortfolioData();
-      }
-    };
-    window.addEventListener('focus', onVisibilityOrFocus);
-    document.addEventListener('visibilitychange', onVisibilityOrFocus);
-
+    const unsubscribe = subscribePublicPortfolio({
+      onConfig: (next) => setConfig(mergeSiteConfig(next)),
+      onPortfolio: (rows) => setPortfolioItems(rows),
+      onTestimonials: (rows) => setTestimonials(rows),
+      onServices: (rows) => setServices(rows),
+      onFaqs: (rows) => setFaqs(rows),
+      onReady: () => setLoading(false),
+    });
     return () => {
-      source?.close();
-      channel?.close();
-      window.removeEventListener('focus', onVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      unsubscribe();
     };
-  }, [fetchPortfolioData]);
+  }, []);
 
   // Apply Admin smooth scrolling preference
   useEffect(() => {
@@ -248,58 +182,111 @@ export default function PortfolioClient() {
     };
   }, [config.showHero, config.heroParallaxEnabled]);
 
-  // Smooth IntersectionObserver blur-rise reveal animations
+  const portfolioSig = useMemo(
+    () => portfolioItems.map((i) => `${i.id}:${i.row_group}:${i.category}`).join('|'),
+    [portfolioItems]
+  );
+  const testimonialsSig = useMemo(
+    () => testimonials.map((i) => i.id).join('|'),
+    [testimonials]
+  );
+  const servicesSig = useMemo(() => services.map((s) => s.id).join('|'), [services]);
+  const faqsSig = useMemo(() => faqs.map((f) => f.id).join('|'), [faqs]);
+
+  useEffect(() => {
+    if (activeCategory === 'All') return;
+    const exists = (config.categories || []).some(
+      (c) => c.toLowerCase() === activeCategory.toLowerCase()
+    );
+    if (!exists) setActiveCategory('All');
+  }, [config.categories, activeCategory]);
+
+  // Smooth IntersectionObserver blur-rise reveal animations (handles dynamic cloud updates cleanly)
   useEffect(() => {
     if (loading) return;
-    const elements = document.querySelectorAll<HTMLElement>('[data-reveal]:not(.is-revealed)');
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (!config.revealAnimationsEnabled || reduced || !('IntersectionObserver' in window)) {
-      elements.forEach((el) => el.classList.add('is-revealed'));
-      return;
-    }
+    let observer: IntersectionObserver | null = null;
+    const rafId = requestAnimationFrame(() => {
+      const elements = document.querySelectorAll<HTMLElement>('[data-reveal]:not(.is-revealed)');
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!config.revealAnimationsEnabled || reduced || !('IntersectionObserver' in window)) {
+        elements.forEach((el) => el.classList.add('is-revealed'));
+        return;
+      }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-revealed');
-            observer.unobserve(entry.target);
+      observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('is-revealed');
+              observer?.unobserve(entry.target);
+            }
           }
-        }
-      },
-      { threshold: 0.08, rootMargin: '0px 0px -24px 0px' }
-    );
+        },
+        { threshold: 0.06, rootMargin: '0px 0px -16px 0px' }
+      );
 
-    elements.forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
+      elements.forEach((el) => observer?.observe(el));
+    });
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
   }, [
     loading,
     config.revealAnimationsEnabled,
     config.showHero,
+    config.showStats,
     config.showWork,
+    config.showServices,
     config.showAbout,
     config.showTestimonials,
+    config.showFaq,
+    config.showOrder,
     config.showFooter,
     config.sectionOrder,
-    testimonials.length,
+    activeCategory,
+    portfolioSig,
+    testimonialsSig,
+    servicesSig,
+    faqsSig,
   ]);
 
+  const usedCategories = useMemo(() => {
+    const present = new Set<string>();
+    for (const item of portfolioItems) {
+      const cat = (item.category || '').trim();
+      if (cat) present.add(cat.toLowerCase());
+    }
+    const configured = (config.categories || []).filter((c) => present.has(c.toLowerCase()));
+    return configured;
+  }, [portfolioItems, config.categories]);
+
+  const filteredPortfolio = useMemo(() => {
+    if (activeCategory === 'All') return portfolioItems;
+    return portfolioItems.filter((i) => i.category.toLowerCase() === activeCategory.toLowerCase());
+  }, [portfolioItems, activeCategory]);
+
   const rows = useMemo(() => {
-    if (portfolioItems.length === 0) return [[], [], []] as PortfolioItem[][];
-    const r1 = portfolioItems.filter((i) => i.row_group === 1);
-    const r2 = portfolioItems.filter((i) => i.row_group === 2);
-    const r3 = portfolioItems.filter((i) => i.row_group === 3);
-    return [
-      r1.length ? r1 : portfolioItems,
-      r2.length ? r2 : portfolioItems,
-      r3.length ? r3 : portfolioItems,
-    ];
-  }, [portfolioItems]);
+    if (filteredPortfolio.length === 0) return [] as PortfolioItem[][];
+    const r1 = filteredPortfolio.filter((i) => i.row_group === 1);
+    const r2 = filteredPortfolio.filter((i) => i.row_group === 2);
+    const r3 = filteredPortfolio.filter((i) => i.row_group === 3);
+    if (activeCategory === 'All') {
+      return [
+        r1.length ? r1 : filteredPortfolio,
+        r2.length ? r2 : filteredPortfolio,
+        r3.length ? r3 : filteredPortfolio,
+      ];
+    }
+    return [r1, r2, r3].filter((r) => r.length > 0);
+  }, [filteredPortfolio, activeCategory]);
 
   const openLightboxForItem = (item: PortfolioItem) => {
-    const idx = portfolioItems.findIndex((p) => p.id === item.id);
+    const sourceList = filteredPortfolio.length > 0 ? filteredPortfolio : portfolioItems;
+    const idx = sourceList.findIndex((p) => p.id === item.id);
     if (idx >= 0) {
-      setLightboxState({ items: portfolioItems, index: idx });
+      setLightboxState({ items: sourceList, index: idx });
     }
   };
 
@@ -308,23 +295,99 @@ export default function PortfolioClient() {
       ? config.sectionOrder
       : DEFAULT_SECTION_ORDER;
 
-  const navLinks = sectionOrder
-    .map((id) => {
+  const navLinks = useMemo(() => {
+    const list: { href: string; label: string }[] = [];
+    for (const id of sectionOrder) {
       if (id === 'work' && config.showWork) {
-        return { href: '#work', label: config.navWorkLabel || 'Work' };
+        list.push({ href: '#work', label: config.navWorkLabel || 'Work' });
+      } else if (id === 'about' && config.showAbout) {
+        list.push({ href: '#about', label: config.navAboutLabel || 'About' });
+      } else if (id === 'testimonials' && config.showTestimonials) {
+        list.push({ href: '#testimonials', label: config.navTestimonialsLabel || 'Reviews' });
       }
-      if (id === 'about' && config.showAbout) {
-        return { href: '#about', label: config.navAboutLabel || 'About' };
-      }
-      if (id === 'testimonials' && config.showTestimonials) {
-        return { href: '#testimonials', label: config.navTestimonialsLabel || 'Testimonials' };
-      }
-      return null;
-    })
-    .filter((item): item is { href: string; label: string } => Boolean(item));
+    }
+    if (config.showServices && services.length > 0) {
+      list.push({ href: '#services', label: config.navServicesLabel || 'Services' });
+    }
+    if (config.showFaq && faqs.length > 0) {
+      list.push({ href: '#faq', label: config.navFaqLabel || 'FAQ' });
+    }
+    if (config.showOrder) {
+      list.push({ href: '#order', label: config.navCtaLabel || 'Start a Project' });
+    }
+    return list;
+  }, [
+    sectionOrder,
+    config.showWork,
+    config.showAbout,
+    config.showTestimonials,
+    config.showServices,
+    config.showFaq,
+    config.showOrder,
+    config.navWorkLabel,
+    config.navAboutLabel,
+    config.navTestimonialsLabel,
+    config.navServicesLabel,
+    config.navFaqLabel,
+    config.navCtaLabel,
+    services.length,
+    faqs.length,
+  ]);
 
-  // Brisk, smooth marquee speed (default ~96 px/s, editable from Admin 10–200)
-  const baseSpeed = Math.max(10, Math.min(200, Number(config.marqueeSpeed) || 96));
+  const serviceOptions = useMemo(() => {
+    const opts = services
+      .map((s) => (s.service_option || s.title || '').trim())
+      .filter(Boolean);
+    return opts.length > 0 ? opts : ['YouTube Thumbnail Design'];
+  }, [services]);
+
+  useEffect(() => {
+    if (!orderForm.service && serviceOptions.length > 0) {
+      setOrderForm((prev) => ({ ...prev, service: serviceOptions[0] }));
+    }
+  }, [serviceOptions, orderForm.service]);
+
+  const handleSelectService = (serviceOption: string) => {
+    setOrderForm((prev) => ({ ...prev, service: serviceOption }));
+    if (config.showOrder) {
+      document.getElementById('order')?.scrollIntoView({
+        behavior: config.smoothScrollEnabled ? 'smooth' : 'auto',
+      });
+    } else {
+      document.getElementById('contact')?.scrollIntoView({
+        behavior: config.smoothScrollEnabled ? 'smooth' : 'auto',
+      });
+    }
+  };
+
+  const handleOrderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOrderResult(null);
+    setOrderSubmitting(true);
+    try {
+      const selectedService = orderForm.service || serviceOptions[0] || 'Thumbnail Design';
+      const { orderCode } = await submitOrderCloud({
+        fullName: orderForm.fullName,
+        contact: orderForm.contact,
+        service: selectedService,
+      });
+      setOrderForm({ fullName: '', contact: '', service: serviceOptions[0] || '' });
+      setOrderResult({
+        kind: 'ok',
+        text: `Request received (${orderCode}). I will reach out to you shortly.`,
+      });
+    } catch (err) {
+      setOrderResult({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not submit request right now.',
+      });
+    } finally {
+      setOrderSubmitting(false);
+    }
+  };
+
+  // Brisk, smooth marquee speed (default ~118 px/s, editable from Admin 10–200)
+  const baseSpeed = Math.max(10, Math.min(200, Number(config.marqueeSpeed) || 118));
   const parallaxStrength = config.scrollParallaxEnabled
     ? Math.max(0, Math.min(1, Number(config.scrollParallaxStrength) || 0.34))
     : 0;
@@ -352,30 +415,51 @@ export default function PortfolioClient() {
 
   const sectionsMap: Record<SectionId, ReactNode> = {
     work: config.showWork ? (
-      <section key="work" id="work" className="scroll-mt-14 pb-16 pt-11 sm:pb-20 sm:pt-14">
+      <section key="work" id="work" className="scroll-mt-14 pb-14 pt-10 sm:pb-20 sm:pt-14">
         <div className="mx-auto max-w-6xl px-5 sm:px-8" data-reveal>
-          <div className="flex flex-col gap-3 border-b border-neutral-200/75 pb-5 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-3 border-b border-neutral-200/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <BracketLabel
                 index={config.workIndexLabel || '01'}
-                label={config.workEyebrow || 'Portfolio'}
+                label={config.workEyebrow || 'Work'}
               />
-              <h2 className="font-display mt-3 text-[24px] font-bold leading-[1.08] tracking-[-0.025em] text-neutral-950 sm:text-[28px]">
+              <h2 className="font-display mt-3 text-[21px] font-bold leading-[1.12] tracking-[-0.025em] text-neutral-950 sm:text-[26px]">
                 {config.workHeading || 'My Recent Work'}
               </h2>
               {config.workSubtitle && (
-                <p className="mt-2 max-w-md text-[12.5px] leading-relaxed text-neutral-500 sm:text-[13px]">
+                <p className="mt-2 max-w-2xl text-[12.5px] leading-relaxed text-neutral-600 sm:text-[13.5px]">
                   {config.workSubtitle}
                 </p>
               )}
             </div>
 
             {config.workHint && (
-              <p className="shrink-0 font-mono text-[10.5px] tracking-[0.02em] text-neutral-400">
+              <p className="shrink-0 font-mono text-[10.5px] tracking-[0.02em] text-neutral-500">
                 {config.workHint}
               </p>
             )}
           </div>
+          {usedCategories.length > 1 && portfolioItems.length > 0 && (
+            <div className="mt-5 flex flex-wrap items-center gap-1.5">
+              {['All', ...usedCategories].map((cat) => {
+                const isActive = activeCategory.toLowerCase() === cat.toLowerCase();
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setActiveCategory(cat)}
+                    className={`rounded-[2px] border px-3 py-1 font-mono text-[11px] tracking-[0.04em] transition-colors ${
+                      isActive
+                        ? 'border-neutral-950 bg-neutral-950 text-white'
+                        : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {loading && portfolioItems.length === 0 ? (
@@ -387,35 +471,46 @@ export default function PortfolioClient() {
               />
             ))}
           </div>
+        ) : rows.length === 0 ? (
+          <div className="mx-auto mt-8 max-w-6xl px-5 sm:px-8">
+            <div className="rounded-[3px] border border-neutral-200 bg-white/80 py-10 text-center text-xs text-neutral-500">
+              No thumbnails found in {activeCategory}.
+            </div>
+          </div>
         ) : (
           <div className="mt-7 flex flex-col gap-3.5 sm:mt-8 sm:gap-4">
-            <MarqueeRow
-              items={rows[0]}
-              direction={config.row1Direction || 'left'}
-              speed={baseSpeed}
-              scrollParallax={parallaxStrength}
-              pauseOnHover={config.pauseOnHover}
-              onSelect={openLightboxForItem}
-              ariaLabel="Recent work row 1"
-            />
-            <MarqueeRow
-              items={rows[1]}
-              direction={config.row2Direction || 'right'}
-              speed={Math.max(10, baseSpeed - 8)}
-              scrollParallax={parallaxStrength * 1.12}
-              pauseOnHover={config.pauseOnHover}
-              onSelect={openLightboxForItem}
-              ariaLabel="Recent work row 2"
-            />
-            <MarqueeRow
-              items={rows[2]}
-              direction={config.row3Direction || 'left'}
-              speed={Math.min(220, baseSpeed + 8)}
-              scrollParallax={parallaxStrength * 0.88}
-              pauseOnHover={config.pauseOnHover}
-              onSelect={openLightboxForItem}
-              ariaLabel="Recent work row 3"
-            />
+            {rows.map((rowItems, idx) => {
+              const dir =
+                idx === 0
+                  ? config.row1Direction || 'left'
+                  : idx === 1
+                  ? config.row2Direction || 'right'
+                  : config.row3Direction || 'left';
+              const rowSpeed =
+                idx === 0
+                  ? baseSpeed
+                  : idx === 1
+                  ? Math.max(10, baseSpeed - 8)
+                  : Math.min(220, baseSpeed + 8);
+              const rowParallax =
+                idx === 0
+                  ? parallaxStrength
+                  : idx === 1
+                  ? parallaxStrength * 1.12
+                  : parallaxStrength * 0.88;
+              return (
+                <MarqueeRow
+                  key={idx}
+                  items={rowItems}
+                  direction={dir}
+                  speed={rowSpeed}
+                  scrollParallax={rowParallax}
+                  pauseOnHover={config.pauseOnHover}
+                  onSelect={openLightboxForItem}
+                  ariaLabel={`Recent work row ${idx + 1}`}
+                />
+              );
+            })}
           </div>
         )}
       </section>
@@ -425,15 +520,15 @@ export default function PortfolioClient() {
       <section
         key="about"
         id="about"
-        className="scroll-mt-14 border-t border-neutral-200/75 py-16 sm:py-20"
+        className="scroll-mt-14 border-t border-neutral-200/80 py-14 sm:py-20"
       >
         <div
-          className="mx-auto grid max-w-4xl grid-cols-1 items-center gap-8 px-5 sm:px-8 md:grid-cols-[190px_1fr] md:gap-12"
+          className="mx-auto grid max-w-4xl grid-cols-1 items-center gap-7 px-5 sm:px-8 md:grid-cols-[172px_1fr] md:gap-12"
           data-reveal
         >
           <div className="flex justify-center md:justify-start">
-            <div className="h-36 w-36 overflow-hidden rounded-full border border-neutral-200/90 bg-white shadow-[0_10px_30px_rgba(0,0,0,0.07)] sm:h-40 sm:w-40 md:h-[180px] md:w-[180px]">
-              <img
+            <div className="h-28 w-28 overflow-hidden rounded-full border border-neutral-200/90 bg-white shadow-[0_10px_28px_rgba(0,0,0,0.06)] sm:h-36 sm:w-36 md:h-[164px] md:w-[164px]">
+              <CloudImage
                 src={logoSrc}
                 alt={`${config.brandName || 'DK GFX'} logo`}
                 className="h-full w-full object-cover"
@@ -446,10 +541,10 @@ export default function PortfolioClient() {
               index={config.aboutIndexLabel || '02'}
               label={config.aboutEyebrow || 'About'}
             />
-            <h2 className="font-display mt-3 text-[22px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[26px]">
+            <h2 className="font-display mt-3 text-[21px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[25px]">
               {config.aboutHeading || 'About Me'}
             </h2>
-            <div className="mt-3.5 space-y-3 text-[13px] leading-relaxed text-neutral-600 sm:text-[14px]">
+            <div className="mt-3 space-y-3 text-[13px] leading-[1.68] text-neutral-700 sm:text-[14px]">
               {aboutParagraphs.map((para, idx) => (
                 <p key={idx}>{para}</p>
               ))}
@@ -463,7 +558,7 @@ export default function PortfolioClient() {
       <section
         key="testimonials"
         id="testimonials"
-        className="scroll-mt-14 border-t border-neutral-200/75 py-16 text-neutral-950 sm:py-24"
+        className="scroll-mt-14 border-t border-neutral-200/80 py-14 text-neutral-950 sm:py-20"
       >
         <div className="mx-auto max-w-5xl px-5 sm:px-8">
           <div className="text-center" data-reveal>
@@ -471,69 +566,71 @@ export default function PortfolioClient() {
               index={config.testimonialsIndexLabel || '03'}
               label={config.testimonialsEyebrow || 'Reviews'}
             />
-            <h2 className="font-display mt-3 text-[24px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[30px]">
-              {config.testimonialsHeading || 'Testimonials'}
+            <h2 className="font-display mt-3 text-[21px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[26px]">
+              {config.testimonialsHeading || 'Reviews'}
             </h2>
             {config.testimonialsSubtitle && (
-              <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-neutral-500">
+              <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-neutral-600 sm:text-[13px]">
                 {config.testimonialsSubtitle}
               </p>
             )}
           </div>
 
           {testimonials.length > 0 ? (
-            <div className="mt-12 grid grid-cols-1 items-start gap-5 md:grid-cols-3 md:gap-7">
+            <div className="mt-9 grid grid-cols-1 items-start gap-3.5 md:mt-11 md:grid-cols-3 md:gap-5">
               {[0, 1, 2].map((colIdx) => {
                 const colItems = testimonials.filter((_, idx) => idx % 3 === colIdx);
                 const colOffset =
-                  colIdx === 1 ? 'md:pt-10' : colIdx === 2 ? 'md:pt-20' : 'md:pt-0';
+                  colIdx === 1 ? 'md:pt-8' : colIdx === 2 ? 'md:pt-14' : 'md:pt-0';
                 return (
-                  <div key={colIdx} className={`flex flex-col gap-5 md:gap-9 ${colOffset}`}>
+                  <div key={colIdx} className={`flex flex-col gap-3.5 md:gap-5 ${colOffset}`}>
                     {colItems.map((item, localIdx) => {
-                      const initial = (item.client_name || 'C').trim().charAt(0).toUpperCase();
-                      const cardShift =
-                        colIdx === 0 && localIdx === 1
-                          ? 'md:translate-x-2'
-                          : colIdx === 2 && localIdx === 1
-                          ? 'md:-translate-x-1'
-                          : '';
+                      const clientName = (item.client_name || '').trim();
+                      const clientRole = (item.client_role || '').trim();
+                      const avatarUrl = (item.avatar_url || '').trim();
+                      const hasAuthor = Boolean(clientName || clientRole || avatarUrl);
+                      const initial = (clientName || 'R').charAt(0).toUpperCase();
                       return (
                         <article
                           key={item.id}
                           data-reveal
-                          style={{ transitionDelay: `${(colIdx + localIdx * 2) * 65}ms` }}
-                          className={`flex flex-col justify-between rounded-[3px] border border-neutral-200/95 bg-white p-5 transition-transform duration-300 hover:border-neutral-300 sm:p-6 ${cardShift}`}
+                          style={{ transitionDelay: `${(colIdx + localIdx * 2) * 55}ms` }}
+                          className="flex flex-col justify-between rounded-[4px] border border-neutral-200/95 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-colors duration-200 hover:border-neutral-300 sm:p-5"
                         >
-                          <p className="text-[13px] leading-[1.6] text-neutral-600">
-                            {item.review_text}
+                          <p className="text-[13px] font-medium leading-[1.6] text-neutral-900 sm:text-[13.5px]">
+                            &ldquo;{item.review_text}&rdquo;
                           </p>
 
-                          <div className="mt-6 flex items-center gap-3">
-                            {item.avatar_url ? (
-                              <img
-                                src={item.avatar_url}
-                                alt={item.client_name}
-                                className="h-8 w-8 shrink-0 rounded-full object-cover"
-                              />
-                            ) : (
-                              <span
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-neutral-200 bg-neutral-100 font-display text-[11px] font-bold text-neutral-800"
-                                aria-hidden="true"
-                              >
-                                {initial}
-                              </span>
-                            )}
-                            <div className="min-w-0">
-                              <p className="truncate text-[12.5px] font-semibold tracking-tight text-neutral-950">
-                                {item.client_name}
-                              </p>
-                              {item.client_role && (
-                                <p className="truncate text-[11px] text-neutral-500">
-                                  {item.client_role}
-                                </p>
+                          {hasAuthor && (
+                            <div className="mt-5 flex items-center gap-3">
+                              {avatarUrl ? (
+                                <CloudImage
+                                  src={avatarUrl}
+                                  alt={clientName || 'Reviewer'}
+                                  className="h-8 w-8 shrink-0 rounded-full object-cover"
+                                />
+                              ) : (
+                                <span
+                                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-neutral-200 bg-neutral-100 font-display text-[11px] font-bold text-neutral-800"
+                                  aria-hidden="true"
+                                >
+                                  {initial}
+                                </span>
                               )}
+                              <div className="min-w-0">
+                                {clientName && (
+                                  <p className="truncate text-[12.5px] font-semibold tracking-tight text-neutral-950">
+                                    {clientName}
+                                  </p>
+                                )}
+                                {clientRole && (
+                                  <p className="truncate text-[11px] text-neutral-500">
+                                    {clientRole}
+                                  </p>
+                                )}
+                              </div>
                             </div>
-                          </div>
+                          )}
                         </article>
                       );
                     })}
@@ -543,7 +640,7 @@ export default function PortfolioClient() {
             </div>
           ) : (
             <p className="mt-6 text-center text-xs text-neutral-500">
-              Client reviews coming soon.
+              Reviews coming soon.
             </p>
           )}
         </div>
@@ -610,52 +707,58 @@ export default function PortfolioClient() {
       <main id="top" className="relative">
         {/* Clean Compact Sticky Hero with Scroll Depth Parallax */}
         {config.showHero && (
-          <section className="sticky top-0 z-0 flex min-h-[78svh] w-full items-center justify-center overflow-hidden pt-14 sm:min-h-[82svh]">
+          <section className="sticky top-0 z-0 flex min-h-[74svh] w-full items-center justify-center overflow-hidden pt-14 sm:min-h-[80svh]">
             <div
               ref={heroInnerRef}
-              className="mx-auto flex w-full max-w-2xl flex-col items-center px-5 pb-12 pt-8 text-center will-change-transform sm:px-8"
+              className="mx-auto flex w-full max-w-2xl flex-col items-center px-5 pb-10 pt-8 text-center will-change-transform sm:px-8"
             >
+              <p className="font-pixel mb-2 text-[12px] tracking-[0.06em] text-neutral-950 sm:text-[13px]">
+                {config.brandName || 'DK GFX'}
+              </p>
+
               {config.heroBadge && (
-                <p className="mb-3.5 text-[11px] font-medium tracking-[0.05em] text-neutral-500">
+                <p className="mb-3 text-[12px] font-medium tracking-[0.02em] text-neutral-600 sm:text-[12.5px]">
                   {config.heroBadge}
                 </p>
               )}
 
-              <h1 className="font-display text-balance text-[clamp(1.65rem,3.6vw,2.7rem)] font-bold leading-[1.12] tracking-[-0.03em] text-neutral-950">
+              <h1 className="font-display text-balance text-[clamp(1.65rem,3.6vw,2.55rem)] font-bold leading-[1.12] tracking-[-0.03em] text-neutral-950">
                 {config.heroTitleBefore}
                 {config.heroTitleAccent ? (
                   <>
                     {config.heroTitleBefore ? ' ' : ''}
-                    <span className="text-neutral-400">{config.heroTitleAccent}</span>
+                    <span className="text-neutral-500">{config.heroTitleAccent}</span>
                   </>
                 ) : null}
                 {config.heroTitleAfter}
               </h1>
 
               {config.heroDescription && (
-                <p className="mt-4 max-w-md text-balance text-[13.5px] leading-relaxed text-neutral-500 sm:text-[14.5px]">
+                <p className="mt-3.5 max-w-md text-balance text-[13px] leading-relaxed text-neutral-600 sm:text-[14px]">
                   {config.heroDescription}
                 </p>
               )}
 
-              <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
                 <a
                   href="#work"
-                  className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-[2px] bg-neutral-950 px-5 text-[12px] font-medium text-white transition-all hover:-translate-y-0.5 hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] bg-neutral-950 px-5 text-[12px] font-medium text-white transition-all hover:-translate-y-0.5 hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
                 >
-                  {config.heroPrimaryCta || 'View My Work'}
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <span>{config.heroPrimaryCta || 'View My Work'}</span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                 </a>
                 <a
                   href="#about"
-                  className="inline-flex h-10 items-center whitespace-nowrap rounded-[2px] border border-neutral-300 bg-white px-5 text-[12px] font-medium text-neutral-900 transition-all hover:-translate-y-0.5 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
+                  className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-[2px] border border-neutral-300 bg-white px-5 text-[12px] font-medium text-neutral-950 transition-all hover:-translate-y-0.5 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
                 >
                   {config.heroSecondaryCta || 'About Me'}
                 </a>
               </div>
 
               {config.heroScrollHint && (
-                <p className="mt-7 text-[11px] text-neutral-400">{config.heroScrollHint}</p>
+                <p className="mt-7 text-[11px] font-medium tracking-[0.02em] text-neutral-500">
+                  {config.heroScrollHint}
+                </p>
               )}
             </div>
           </section>
@@ -669,9 +772,250 @@ export default function PortfolioClient() {
               : 'dk-edge-gradient relative z-10 pt-14'
           }
         >
+          {config.showStats &&
+            config.stats?.some((s) => (s.value || '').trim() || (s.label || '').trim()) && (
+              <section className="border-b border-neutral-200/75 py-8 sm:py-10">
+                <div
+                  className="mx-auto grid max-w-5xl grid-cols-1 gap-4 px-5 sm:grid-cols-3 sm:gap-6 sm:px-8"
+                  data-reveal
+                >
+                  {config.stats.map((st, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-[3px] border border-neutral-200/90 bg-white px-5 py-4 text-center sm:text-left"
+                    >
+                      <p className="font-mono text-2xl font-bold tracking-tight tabular-nums text-neutral-950">
+                        {st.value || '—'}
+                      </p>
+                      <p className="mt-1 text-xs text-neutral-500">{st.label || ''}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
           {sectionOrder.map((id) => sectionsMap[id])}
 
-          {/* Closing CTA Footer — Exact reference image layout & typography */}
+          {/* Optional Services Section (enabled from Admin) */}
+          {config.showServices && (
+            <section
+              id="services"
+              className="scroll-mt-14 border-t border-neutral-200/75 py-16 sm:py-20"
+            >
+              <div className="mx-auto max-w-5xl px-5 sm:px-8">
+                <div className="text-center" data-reveal>
+                  <BracketLabel label={config.servicesEyebrow || 'Services'} />
+                  <h2 className="font-display mt-3 text-[24px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[30px]">
+                    {config.servicesHeading || 'What I Offer'}
+                  </h2>
+                  {config.servicesSubtitle && (
+                    <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-neutral-500">
+                      {config.servicesSubtitle}
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-10 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {services.map((svc, idx) => {
+                    const IconComp =
+                      svc.icon === 'gamepad'
+                        ? Gamepad2
+                        : svc.icon === 'cube'
+                        ? Box
+                        : svc.icon === 'layers'
+                        ? Layers
+                        : Sparkles;
+                    return (
+                      <div
+                        key={svc.id}
+                        data-reveal
+                        style={{ transitionDelay: `${idx * 60}ms` }}
+                        className="flex flex-col justify-between rounded-[3px] border border-neutral-200/95 bg-white p-6"
+                      >
+                        <div>
+                          <div className="flex h-9 w-9 items-center justify-center rounded-[2px] border border-neutral-200 bg-neutral-50 text-neutral-900">
+                            <IconComp className="h-4 w-4" strokeWidth={1.7} />
+                          </div>
+                          <h3 className="font-display mt-4 text-base font-bold tracking-tight text-neutral-950">
+                            {svc.title}
+                          </h3>
+                          <p className="mt-2 text-[13px] leading-relaxed text-neutral-600">
+                            {svc.description}
+                          </p>
+                        </div>
+
+                        <div className="mt-5 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectService(svc.service_option || svc.title)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-[2px] border border-neutral-300 bg-white px-3.5 text-[11.5px] font-medium text-neutral-900 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white"
+                          >
+                            <span>{config.serviceCtaLabel || 'Select'}</span>
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Optional FAQ Section (enabled from Admin) */}
+          {config.showFaq && faqs.length > 0 && (
+            <section
+              id="faq"
+              className="scroll-mt-14 border-t border-neutral-200/75 py-16 sm:py-20"
+            >
+              <div className="mx-auto max-w-3xl px-5 sm:px-8">
+                <div className="text-center" data-reveal>
+                  <BracketLabel label={config.faqEyebrow || 'FAQ'} />
+                  <h2 className="font-display mt-3 text-[24px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[30px]">
+                    {config.faqHeading || 'Frequently Asked Questions'}
+                  </h2>
+                  {config.faqSubtitle && (
+                    <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-neutral-500">
+                      {config.faqSubtitle}
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-9 divide-y divide-neutral-200/90 border-y border-neutral-200/90 bg-white/80">
+                  {faqs.map((faq) => {
+                    const isOpen = openFaqId === faq.id;
+                    return (
+                      <div key={faq.id} data-reveal className="px-4 sm:px-6">
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => setOpenFaqId((prev) => (prev === faq.id ? null : faq.id))}
+                          className="flex w-full items-center justify-between gap-4 py-4 text-left"
+                        >
+                          <span className="text-[13.5px] font-medium text-neutral-950 sm:text-[14px]">
+                            {faq.question}
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 shrink-0 text-neutral-500 transition-transform duration-300 ${
+                              isOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                        <div className={`accordion-panel ${isOpen ? 'is-open' : ''}`}>
+                          <div className="overflow-hidden">
+                            <p className="pb-4 text-[13px] leading-relaxed text-neutral-600">
+                              {faq.answer}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Optional Order Request Section (enabled from Admin) */}
+          {config.showOrder && (
+            <section
+              id="order"
+              className="scroll-mt-14 border-t border-neutral-200/75 py-16 sm:py-20"
+            >
+              <div className="mx-auto max-w-xl px-5 sm:px-8" data-reveal>
+                <div className="text-center">
+                  <BracketLabel label={config.orderEyebrow || 'Contact'} />
+                  <h2 className="font-display mt-3 text-[24px] font-bold tracking-[-0.025em] text-neutral-950 sm:text-[30px]">
+                    {config.orderHeading || "Let's Work Together"}
+                  </h2>
+                  {config.orderSubtitle && (
+                    <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-neutral-500">
+                      {config.orderSubtitle}
+                    </p>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleOrderSubmit}
+                  className="mt-8 space-y-4 rounded-[3px] border border-neutral-200/95 bg-white p-6"
+                >
+                  <div>
+                    <label htmlFor="order-name" className="block text-xs font-medium text-neutral-700">
+                      {config.orderNameLabel || 'Full Name'}
+                    </label>
+                    <input
+                      id="order-name"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={orderForm.fullName}
+                      onChange={(e) => setOrderForm({ ...orderForm, fullName: e.target.value })}
+                      placeholder={config.orderNamePlaceholder || 'Your name'}
+                      className="mt-1.5 h-10 w-full rounded-[2px] border border-neutral-200 bg-neutral-50/60 px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="order-contact" className="block text-xs font-medium text-neutral-700">
+                      {config.orderContactLabel || 'Instagram ID'}
+                    </label>
+                    <input
+                      id="order-contact"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={orderForm.contact}
+                      onChange={(e) => setOrderForm({ ...orderForm, contact: e.target.value })}
+                      placeholder={config.orderContactPlaceholder || '@username'}
+                      className="mt-1.5 h-10 w-full rounded-[2px] border border-neutral-200 bg-neutral-50/60 px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="order-service" className="block text-xs font-medium text-neutral-700">
+                      {config.orderServiceLabel || 'Project'}
+                    </label>
+                    <select
+                      id="order-service"
+                      value={orderForm.service || serviceOptions[0]}
+                      onChange={(e) => setOrderForm({ ...orderForm, service: e.target.value })}
+                      className="mt-1.5 h-10 w-full rounded-[2px] border border-neutral-200 bg-neutral-50/60 px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:bg-white focus:outline-none"
+                    >
+                      {serviceOptions.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {orderResult && (
+                    <div
+                      role="status"
+                      className={`flex items-center gap-2 rounded-[2px] border px-3 py-2 text-xs font-medium ${
+                        orderResult.kind === 'ok'
+                          ? 'border-neutral-900 bg-neutral-950 text-white'
+                          : 'border-neutral-300 bg-neutral-100 text-neutral-900'
+                      }`}
+                    >
+                      {orderResult.kind === 'ok' && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      <span>{orderResult.text}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={orderSubmitting}
+                    className="inline-flex h-10 w-full items-center justify-center rounded-[2px] bg-neutral-950 px-5 text-xs font-semibold text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
+                  >
+                    {orderSubmitting ? 'Sending...' : config.orderButtonText || 'Send Request'}
+                  </button>
+                </form>
+              </div>
+            </section>
+          )}
+
+          {/* Closing CTA Footer */}
           {config.showFooter && (
             <footer
               id="contact"
@@ -681,28 +1025,20 @@ export default function PortfolioClient() {
                   : 'dk-footer-glow border-t border-neutral-200/80 text-neutral-950'
               }`}
             >
-              <div className="mx-auto max-w-5xl px-5 pb-14 pt-20 text-center sm:px-8 sm:pb-20 sm:pt-28">
+              <div className="mx-auto max-w-5xl px-5 pb-12 pt-16 text-center sm:px-8 sm:pb-16 sm:pt-24">
                 <div data-reveal>
                   {config.footerAvailability && (
-                    <div
-                      className={`inline-flex items-center gap-2 text-[11.5px] font-medium tracking-[0.015em] ${
-                        isAmberFooter ? 'text-white/90' : 'text-neutral-600'
+                    <p
+                      className={`font-mono text-[11px] uppercase tracking-[0.12em] ${
+                        isAmberFooter ? 'text-white/85' : 'text-neutral-600'
                       }`}
                     >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          isAmberFooter
-                            ? 'bg-emerald-400 shadow-[0_0_8px_rgba(74,222,128,0.85)]'
-                            : 'bg-neutral-900'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>{config.footerAvailability}</span>
-                    </div>
+                      {config.footerAvailability}
+                    </p>
                   )}
 
                   <h2
-                    className={`font-display mt-4 text-balance text-[clamp(1.75rem,5.2vw,3.55rem)] font-black uppercase leading-[1.03] tracking-[-0.02em] ${
+                    className={`font-display mt-3.5 text-balance text-[clamp(1.5rem,4vw,2.75rem)] font-bold uppercase leading-[1.06] tracking-[-0.02em] ${
                       isAmberFooter ? 'text-white' : 'text-neutral-950'
                     }`}
                   >
@@ -711,15 +1047,15 @@ export default function PortfolioClient() {
 
                   {config.footerCtaSubtitle && (
                     <p
-                      className={`mx-auto mt-4 max-w-[360px] text-balance text-[12.5px] leading-[1.55] sm:text-[13.5px] ${
-                        isAmberFooter ? 'text-white/80' : 'text-neutral-500'
+                      className={`mx-auto mt-3.5 max-w-[380px] text-balance text-[12.5px] leading-[1.6] sm:text-[13.5px] ${
+                        isAmberFooter ? 'text-white/80' : 'text-neutral-600'
                       }`}
                     >
                       {config.footerCtaSubtitle}
                     </p>
                   )}
 
-                  <div className="mt-7 flex justify-center">
+                  <div className="mt-6 flex justify-center">
                     <a
                       href={footerCtaLink}
                       target={isExternalCta ? '_blank' : undefined}
@@ -754,7 +1090,7 @@ export default function PortfolioClient() {
                             : 'border border-neutral-300/90 bg-white'
                         }`}
                       >
-                        <img
+                        <CloudImage
                           src={logoSrc}
                           alt={`${config.brandName || 'DK GFX'} logo`}
                           className="h-full w-full object-cover"

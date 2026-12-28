@@ -7,7 +7,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // 2. Hardened Global Primitives (UID-based, no email or Google Sign-In dependency)
+    // 2. Hardened Global Primitives (UID-based, password-only owner lock)
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -40,6 +40,14 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptDir(data, key) {
+      return !(key in data) || (data[key] is string && data[key] in ['left', 'right']);
+    }
+
     function isReqStr(data, key, minLen, maxLen) {
       return (key in data) && data[key] is string && data[key].size() >= minLen && data[key].size() <= maxLen;
     }
@@ -52,55 +60,28 @@ service cloud.firestore {
       return url is string
         && url.size() >= 1
         && url.size() <= 1000
-        && url.matches('^(https?://|/uploads/).*');
+        && url.matches('^(https?://|/uploads/|/assets/|media://).*');
     }
 
-    function isValidSiteConfig(data) {
-      let allowedKeys = [
-        'brandName', 'designerName', 'instagramHandle', 'instagramUrl',
-        'navWorkLabel', 'navServicesLabel', 'navFaqLabel', 'navCtaLabel',
-        'heroBadge', 'heroTitleBefore', 'heroTitleAccent', 'heroTitleAfter',
-        'heroTitleLine1', 'heroTitleLine2', 'heroDescription',
-        'heroPrimaryCta', 'heroSecondaryCta', 'heroScrollHint',
-        'showStats', 'stats', 'categories',
-        'workEyebrow', 'workHeading', 'workSubtitle', 'workHint',
-        'marqueeSpeed', 'scrollParallaxEnabled',
-        'resultsEyebrow', 'resultsHeading', 'resultsSubtitle', 'resultsNote',
-        'resultsBeforeLabel', 'resultsBeforeCtr', 'resultsBeforeViews',
-        'resultsAfterLabel', 'resultsAfterCtr', 'resultsAfterViews',
-        'showServices', 'servicesEyebrow', 'servicesHeading', 'servicesSubtitle', 'serviceCtaLabel',
-        'testimonialsEyebrow', 'testimonialsHeading', 'testimonialsSubtitle',
-        'showFaq', 'faqEyebrow', 'faqHeading', 'faqSubtitle',
-        'showOrder', 'orderEyebrow', 'orderHeading', 'orderSubtitle',
-        'orderNameLabel', 'orderNamePlaceholder', 'orderContactLabel', 'orderContactPlaceholder',
-        'orderServiceLabel', 'orderButtonText',
-        'footerTagline', 'footerCopyright', 'footerBackToTopLabel',
-        'updatedAt'
-      ];
-      return data.keys().hasAll([
-          'brandName', 'designerName', 'marqueeSpeed', 'scrollParallaxEnabled',
-          'showStats', 'showServices', 'showFaq', 'showOrder',
-          'stats', 'categories', 'updatedAt'
-        ])
-        && data.keys().hasOnly(allowedKeys)
-        && isReqStr(data, 'brandName', 1, 80)
+    function isSafeOptionalImageUrl(url) {
+      return url is string
+        && (url.size() == 0 || isSafeImageUrl(url));
+    }
+
+    function isValidSiteConfigCore(data) {
+      return isReqStr(data, 'brandName', 1, 80)
         && isReqStr(data, 'designerName', 1, 80)
         && isOptStr(data, 'instagramHandle', 80)
         && isOptStr(data, 'instagramUrl', 300)
+        && isOptStr(data, 'contactEmail', 160)
+        && isOptStr(data, 'contactPhone', 40)
+        && isOptStr(data, 'whatsappUrl', 300)
         && isOptStr(data, 'navWorkLabel', 40)
+        && isOptStr(data, 'navAboutLabel', 40)
+        && isOptStr(data, 'navTestimonialsLabel', 40)
         && isOptStr(data, 'navServicesLabel', 40)
         && isOptStr(data, 'navFaqLabel', 40)
         && isOptStr(data, 'navCtaLabel', 60)
-        && isOptStr(data, 'heroBadge', 120)
-        && isOptStr(data, 'heroTitleBefore', 120)
-        && isOptStr(data, 'heroTitleAccent', 80)
-        && isOptStr(data, 'heroTitleAfter', 120)
-        && isOptStr(data, 'heroTitleLine1', 160)
-        && isOptStr(data, 'heroTitleLine2', 160)
-        && isOptStr(data, 'heroDescription', 500)
-        && isOptStr(data, 'heroPrimaryCta', 60)
-        && isOptStr(data, 'heroSecondaryCta', 60)
-        && isOptStr(data, 'heroScrollHint', 100)
         && isReqBool(data, 'showStats')
         && data.stats is list
         && data.stats.size() == 3
@@ -122,14 +103,49 @@ service cloud.firestore {
         && data.categories[0] is string
         && data.categories[0].size() >= 1
         && data.categories[0].size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteConfigMotion(data) {
+      return isOptBool(data, 'showHero')
+        && isOptStr(data, 'heroBadge', 120)
+        && isOptStr(data, 'heroTitleBefore', 120)
+        && isOptStr(data, 'heroTitleAccent', 80)
+        && isOptStr(data, 'heroTitleAfter', 120)
+        && isOptStr(data, 'heroTitleLine1', 160)
+        && isOptStr(data, 'heroTitleLine2', 160)
+        && isOptStr(data, 'heroDescription', 500)
+        && isOptStr(data, 'heroPrimaryCta', 60)
+        && isOptStr(data, 'heroSecondaryCta', 60)
+        && isOptStr(data, 'heroScrollHint', 100)
+        && isOptBool(data, 'showWork')
+        && isOptStr(data, 'workIndexLabel', 12)
         && isOptStr(data, 'workEyebrow', 80)
         && isOptStr(data, 'workHeading', 120)
         && isOptStr(data, 'workSubtitle', 300)
         && isOptStr(data, 'workHint', 200)
         && data.marqueeSpeed is number
         && data.marqueeSpeed >= 10
-        && data.marqueeSpeed <= 120
+        && data.marqueeSpeed <= 200
+        && isOptDir(data, 'row1Direction')
+        && isOptDir(data, 'row2Direction')
+        && isOptDir(data, 'row3Direction')
+        && isOptBool(data, 'pauseOnHover')
         && isReqBool(data, 'scrollParallaxEnabled')
+        && (!('scrollParallaxStrength' in data) || (data.scrollParallaxStrength is number && data.scrollParallaxStrength >= 0 && data.scrollParallaxStrength <= 1))
+        && isOptBool(data, 'heroParallaxEnabled')
+        && isOptBool(data, 'revealAnimationsEnabled')
+        && isOptBool(data, 'smoothScrollEnabled')
+        && (!('sectionOrder' in data) || (data.sectionOrder is list && data.sectionOrder.size() == 3 && data.sectionOrder.hasOnly(['work', 'about', 'testimonials']) && data.sectionOrder[0] is string));
+    }
+
+    function isValidSiteConfigSections(data) {
+      return isOptBool(data, 'showAbout')
+        && isOptStr(data, 'aboutIndexLabel', 12)
+        && isOptStr(data, 'aboutEyebrow', 80)
+        && isOptStr(data, 'aboutHeading', 120)
+        && (!('aboutLogoUrl' in data) || (data.aboutLogoUrl is string && data.aboutLogoUrl.size() <= 500 && isSafeOptionalImageUrl(data.aboutLogoUrl)))
+        && isOptStr(data, 'aboutBody', 1200)
         && isOptStr(data, 'resultsEyebrow', 80)
         && isOptStr(data, 'resultsHeading', 120)
         && isOptStr(data, 'resultsSubtitle', 300)
@@ -145,10 +161,15 @@ service cloud.firestore {
         && isOptStr(data, 'servicesHeading', 120)
         && isOptStr(data, 'servicesSubtitle', 300)
         && isOptStr(data, 'serviceCtaLabel', 60)
+        && isOptBool(data, 'showTestimonials')
+        && isOptStr(data, 'testimonialsIndexLabel', 12)
         && isOptStr(data, 'testimonialsEyebrow', 80)
         && isOptStr(data, 'testimonialsHeading', 120)
-        && isOptStr(data, 'testimonialsSubtitle', 300)
-        && isReqBool(data, 'showFaq')
+        && isOptStr(data, 'testimonialsSubtitle', 300);
+    }
+
+    function isValidSiteConfigFooter(data) {
+      return isReqBool(data, 'showFaq')
         && isOptStr(data, 'faqEyebrow', 80)
         && isOptStr(data, 'faqHeading', 120)
         && isOptStr(data, 'faqSubtitle', 300)
@@ -162,10 +183,63 @@ service cloud.firestore {
         && isOptStr(data, 'orderContactPlaceholder', 100)
         && isOptStr(data, 'orderServiceLabel', 60)
         && isOptStr(data, 'orderButtonText', 60)
+        && isOptBool(data, 'showFooter')
+        && isOptBool(data, 'showFooterInstagram')
+        && isOptBool(data, 'showFooterEmail')
+        && isOptBool(data, 'showFooterPhone')
+        && isOptBool(data, 'showFooterWhatsApp')
+        && (!('footerStyle' in data) || (data.footerStyle is string && data.footerStyle in ['royal-amber', 'monochrome']))
+        && isOptStr(data, 'footerAvailability', 80)
+        && isOptStr(data, 'footerCtaHeading', 120)
+        && isOptStr(data, 'footerCtaSubtitle', 260)
+        && isOptStr(data, 'footerCtaButtonLabel', 60)
+        && isOptStr(data, 'footerCtaHref', 300)
         && isOptStr(data, 'footerTagline', 200)
         && isOptStr(data, 'footerCopyright', 120)
-        && isOptStr(data, 'footerBackToTopLabel', 40)
-        && data.updatedAt is timestamp;
+        && isOptStr(data, 'footerBackToTopLabel', 40);
+    }
+
+    function isValidSiteConfig(data) {
+      let allowedKeys = [
+        'brandName', 'designerName', 'instagramHandle', 'instagramUrl',
+        'contactEmail', 'contactPhone', 'whatsappUrl',
+        'navWorkLabel', 'navAboutLabel', 'navTestimonialsLabel',
+        'navServicesLabel', 'navFaqLabel', 'navCtaLabel',
+        'showHero', 'heroBadge', 'heroTitleBefore', 'heroTitleAccent', 'heroTitleAfter',
+        'heroTitleLine1', 'heroTitleLine2', 'heroDescription',
+        'heroPrimaryCta', 'heroSecondaryCta', 'heroScrollHint',
+        'showStats', 'stats', 'categories',
+        'showWork', 'workIndexLabel', 'workEyebrow', 'workHeading', 'workSubtitle', 'workHint',
+        'marqueeSpeed', 'row1Direction', 'row2Direction', 'row3Direction', 'pauseOnHover',
+        'scrollParallaxEnabled', 'scrollParallaxStrength',
+        'heroParallaxEnabled', 'revealAnimationsEnabled', 'smoothScrollEnabled',
+        'sectionOrder',
+        'showAbout', 'aboutIndexLabel', 'aboutEyebrow', 'aboutHeading', 'aboutLogoUrl', 'aboutBody',
+        'resultsEyebrow', 'resultsHeading', 'resultsSubtitle', 'resultsNote',
+        'resultsBeforeLabel', 'resultsBeforeCtr', 'resultsBeforeViews',
+        'resultsAfterLabel', 'resultsAfterCtr', 'resultsAfterViews',
+        'showServices', 'servicesEyebrow', 'servicesHeading', 'servicesSubtitle', 'serviceCtaLabel',
+        'showTestimonials', 'testimonialsIndexLabel', 'testimonialsEyebrow', 'testimonialsHeading', 'testimonialsSubtitle',
+        'showFaq', 'faqEyebrow', 'faqHeading', 'faqSubtitle',
+        'showOrder', 'orderEyebrow', 'orderHeading', 'orderSubtitle',
+        'orderNameLabel', 'orderNamePlaceholder', 'orderContactLabel', 'orderContactPlaceholder',
+        'orderServiceLabel', 'orderButtonText',
+        'showFooter', 'showFooterInstagram', 'showFooterEmail', 'showFooterPhone', 'showFooterWhatsApp',
+        'footerStyle', 'footerAvailability', 'footerCtaHeading', 'footerCtaSubtitle',
+        'footerCtaButtonLabel', 'footerCtaHref',
+        'footerTagline', 'footerCopyright', 'footerBackToTopLabel',
+        'updatedAt'
+      ];
+      return data.keys().hasAll([
+          'brandName', 'designerName', 'marqueeSpeed', 'scrollParallaxEnabled',
+          'showStats', 'showServices', 'showFaq', 'showOrder',
+          'stats', 'categories', 'updatedAt'
+        ])
+        && data.keys().hasOnly(allowedKeys)
+        && isValidSiteConfigCore(data)
+        && isValidSiteConfigMotion(data)
+        && isValidSiteConfigSections(data)
+        && isValidSiteConfigFooter(data);
     }
 
     function isValidPortfolioItem(data) {
@@ -181,6 +255,42 @@ service cloud.firestore {
         && data.sort_order <= 10000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidTestimonialItem(data) {
+      return data.keys().hasAll(['client_name', 'client_role', 'rating', 'review_text', 'avatar_url', 'is_sample', 'sort_order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['client_name', 'client_role', 'rating', 'review_text', 'avatar_url', 'is_sample', 'sort_order', 'createdAt', 'updatedAt'])
+        && isReqStr(data, 'client_name', 0, 100)
+        && isReqStr(data, 'client_role', 0, 100)
+        && data.rating is number
+        && data.rating >= 1
+        && data.rating <= 5
+        && isReqStr(data, 'review_text', 1, 800)
+        && isSafeOptionalImageUrl(data.avatar_url)
+        && data.is_sample is number
+        && data.is_sample in [0, 1]
+        && data.sort_order is number
+        && data.sort_order >= -1000
+        && data.sort_order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['dataUrl', 'mimeType', 'byteSize', 'kind', 'createdAt'])
+        && data.keys().hasOnly(['dataUrl', 'mimeType', 'byteSize', 'kind', 'createdAt'])
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 32
+        && data.dataUrl.size() <= 750000
+        && data.dataUrl.matches('^data:image/(webp|jpeg|png|gif);base64,.*')
+        && data.mimeType is string
+        && data.mimeType in ['image/webp', 'image/jpeg', 'image/png', 'image/gif']
+        && data.byteSize is number
+        && data.byteSize >= 1
+        && data.byteSize <= 600000
+        && data.kind is string
+        && data.kind in ['thumbnail', 'logo', 'avatar']
+        && data.createdAt is timestamp;
     }
 
     function isValidServiceItem(data) {
@@ -263,10 +373,10 @@ service cloud.firestore {
         && isValidSiteConfig(incoming())
         && incoming().updatedAt == request.time
         && isAdmin();
-      allow update: if isSignedIn()
+      allow update: if isValidSiteConfig(incoming())
+        && isSignedIn()
         && isValidId(configId)
         && configId == 'main'
-        && isValidSiteConfig(incoming())
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isSignedIn() && isValidId(configId) && configId == 'main' && isAdmin();
@@ -294,7 +404,43 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
     }
 
-    // 7. Public Services Catalog (non-PII)
+    // 7. Public Testimonials Catalog (non-PII creator reviews)
+    match /testimonials/{testimonialId} {
+      allow get: if isValidId(testimonialId);
+      allow list: if isAdmin() || resource.data.sort_order >= -1000;
+      allow create: if isSignedIn()
+        && isValidId(testimonialId)
+        && isValidTestimonialItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidTestimonialItem(incoming())
+        && isSignedIn()
+        && isValidId(testimonialId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'client_name', 'client_role', 'rating', 'review_text',
+          'avatar_url', 'is_sample', 'sort_order', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(testimonialId) && isAdmin();
+    }
+
+    // 8. Immutable Uploaded Media Assets (public single-doc get, admin create/delete)
+    match /mediaAssets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(assetId) && isAdmin();
+    }
+
+    // 9. Public Services Catalog (non-PII)
     match /services/{serviceId} {
       allow get: if isValidId(serviceId);
       allow list: if isAdmin() || resource.data.sort_order >= -1000;
@@ -316,7 +462,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(serviceId) && isAdmin();
     }
 
-    // 8. Public FAQ Catalog (non-PII)
+    // 10. Public FAQ Catalog (non-PII)
     match /faqs/{faqId} {
       allow get: if isValidId(faqId);
       allow list: if isAdmin() || resource.data.sort_order >= -1000;
@@ -338,7 +484,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(faqId) && isAdmin();
     }
 
-    // 9. PII-Isolated Client Orders (public create ONLY, admin-only read/update/delete)
+    // 11. PII-Isolated Client Orders (public create ONLY, admin-only read/update/delete)
     match /orders/{orderId} {
       allow get: if isAdmin() && isValidId(orderId);
       allow list: if isAdmin();
@@ -357,7 +503,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
-    // 10. Delegated Admin Registry (no self-promotion)
+    // 12. Delegated Admin Registry (no self-promotion)
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();

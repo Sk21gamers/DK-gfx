@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
+import CloudImage from './CloudImage';
 import type { PortfolioItem } from '../types';
 
 interface LightboxProps {
@@ -87,7 +88,7 @@ export default function Lightbox({ items, activeIndex, onClose, onNavigate }: Li
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-full overflow-hidden rounded-2xl border border-white/15 bg-neutral-950">
-          <img
+          <CloudImage
             src={activeItem.image_url}
             alt={activeItem.title || 'DK GFX thumbnail preview'}
             referrerPolicy="no-referrer"

@@ -7,7 +7,7 @@ const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const DB_PATH = path.join(DATA_DIR, 'dkgfx.json');
 const TMP_DB_PATH = path.join('/tmp', 'dkgfx-data', 'dkgfx.json');
 
-export const DEFAULT_CATEGORIES = ['Gaming', '3D', 'Redesign'];
+export const DEFAULT_CATEGORIES = ['Selected', 'Featured', 'Recent'];
 
 export interface StatItem {
   value: string;
@@ -212,22 +212,21 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   contactPhone: '',
   navWorkLabel: 'Work',
   navAboutLabel: 'About',
-  navTestimonialsLabel: 'Testimonials',
+  navTestimonialsLabel: 'Reviews',
   navServicesLabel: 'Services',
   navFaqLabel: 'FAQ',
   navCtaLabel: 'Start a Project',
   showHero: true,
-  heroBadge: 'Turning Ideas Into Visuals',
-  heroTitleLine1: 'Thumbnails that get clicked,',
-  heroTitleLine2: 'not scrolled past',
-  heroTitleBefore: 'Thumbnails that get',
-  heroTitleAccent: 'clicked',
-  heroTitleAfter: ', not scrolled past',
-  heroDescription:
-    "I'm Devansh Kapoor — designing clean, scroll-stopping YouTube thumbnails built for clarity and impact.",
+  heroBadge: 'Turning Ideas Into Thumbnails',
+  heroTitleLine1: 'Thumbnails With',
+  heroTitleLine2: 'Impact',
+  heroTitleBefore: 'Thumbnails With Impact',
+  heroTitleAccent: '',
+  heroTitleAfter: '',
+  heroDescription: '',
   heroPrimaryCta: 'View My Work',
   heroSecondaryCta: 'About Me',
-  heroScrollHint: 'Scroll to explore work',
+  heroScrollHint: 'Scroll to explore',
   showStats: false,
   stats: [
     { value: '', label: '' },
@@ -236,11 +235,12 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   ],
   showWork: true,
   workIndexLabel: '01',
-  workEyebrow: 'Portfolio',
+  workEyebrow: 'Work',
   workHeading: 'My Recent Work',
-  workSubtitle: 'Selected thumbnails crafted for clarity, contrast, and first-glance impact.',
-  workHint: 'Drag · Swipe · Click to preview',
-  marqueeSpeed: 96,
+  workSubtitle:
+    "Here are some thumbnails I've designed for different creators and channels. Need someone to handle your thumbnails? Feel free to reach out.",
+  workHint: '',
+  marqueeSpeed: 118,
   row1Direction: 'left',
   row2Direction: 'right',
   row3Direction: 'left',
@@ -257,7 +257,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   aboutHeading: 'About Me',
   aboutLogoUrl: '/assets/aistudio/Picsart_26-12-25_18-11-57-624_9c7d718c.png',
   aboutBody:
-    "I'm Devansh Kapoor, the designer behind DK GFX. I focus on clean, sharp, high-contrast YouTube thumbnails that capture attention at first glance without clutter.\n\nEvery frame is built around strong composition, clear hierarchy, and quick turnaround so creators can publish confidently and consistently.",
+    "I'm Devansh Kapoor, the designer behind DK GFX. With 3 years of experience I understand what makes a thumbnail stand out, grab attention and give viewers a reason to click.",
   resultsEyebrow: '',
   resultsHeading: '',
   resultsSubtitle: '',
@@ -276,7 +276,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   showTestimonials: true,
   testimonialsIndexLabel: '03',
   testimonialsEyebrow: 'Reviews',
-  testimonialsHeading: 'Testimonials',
+  testimonialsHeading: 'Reviews',
   testimonialsSubtitle: '',
   showFaq: false,
   faqEyebrow: 'FAQ',
@@ -297,11 +297,11 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   showFooterEmail: true,
   showFooterPhone: false,
   showFooterWhatsApp: true,
-  footerStyle: 'royal-amber',
+  footerStyle: 'monochrome',
   whatsappUrl: 'https://wa.me/918368455167',
-  footerAvailability: 'Available for freelance',
+  footerAvailability: 'Available for projects',
   footerCtaHeading: "LET'S WORK TOGETHER",
-  footerCtaSubtitle: 'Got an idea? I can help you design it — simple, clean, and ready to launch.',
+  footerCtaSubtitle: 'Need someone to handle your thumbnails? Feel free to reach out.',
   footerCtaButtonLabel: 'Contact',
   footerCtaHref: '',
   footerTagline: 'YouTube Thumbnail Design',
@@ -376,7 +376,7 @@ function buildInitialPortfolioSeed(): PortfolioRow[] {
           .replace(/[._-]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim() || `Portfolio Work ${idx + 1}`,
-      category: 'Gaming',
+      category: 'Selected',
     };
     return {
       id: idx + 1,
@@ -395,34 +395,34 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
   const services: ServiceRow[] = [
     {
       id: 1,
-      title: 'Gaming Thumbnails',
-      description: 'Bold and eye-catching gaming thumbnails built for Minecraft, GTA, BGMI, and FPS feeds.',
-      icon: 'gamepad',
-      service_option: 'Gaming Thumbnails',
+      title: 'Custom Thumbnails',
+      description: 'Clean, focused thumbnail compositions built to stand out across creator feeds.',
+      icon: 'sparkles',
+      service_option: 'Custom Thumbnails',
       sort_order: 1,
     },
     {
       id: 2,
-      title: '3D Thumbnails',
-      description: 'Cinematic 3D compositions with dramatic lighting, depth, and clean focal separation.',
+      title: 'Channel Style Setup',
+      description: 'Cohesive layout, color balance, and typography tailored to your channel look.',
       icon: 'cube',
-      service_option: '3D Thumbnails',
+      service_option: 'Channel Style Setup',
       sort_order: 2,
     },
     {
       id: 3,
       title: 'Thumbnail Redesign',
-      description: 'Transform underperforming thumbnails into sharp, high-contrast concepts engineered for clicks.',
-      icon: 'sparkles',
+      description: 'Refresh underperforming thumbnails into sharper, clearer visuals ready for clicks.',
+      icon: 'gamepad',
       service_option: 'Thumbnail Redesign',
       sort_order: 3,
     },
     {
       id: 4,
-      title: 'Bulk / Monthly Pack',
-      description: 'Consistent, reliable thumbnail design support for active weekly YouTube creators.',
+      title: 'Monthly Pack',
+      description: 'Consistent thumbnail support for creators uploading on a regular schedule.',
       icon: 'layers',
-      service_option: 'Bulk / Monthly Pack',
+      service_option: 'Monthly Pack',
       sort_order: 4,
     },
   ];
@@ -431,28 +431,28 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
       id: 1,
       question: 'How do I order a thumbnail?',
       answer:
-        "Fill out the order form below with your name, Instagram or WhatsApp contact, and service choice. I'll reply quickly to confirm concepts and turnaround.",
+        "Send a message on WhatsApp, Instagram, or email with your video idea. I'll reply quickly to confirm concepts and turnaround.",
       sort_order: 1,
     },
     {
       id: 2,
       question: 'How long does delivery take?',
       answer:
-        'Standard turnaround is 24 to 48 hours depending on 3D scene complexity. Express delivery slots are available when scheduled ahead of time.',
+        'Standard turnaround is 24 to 48 hours depending on concept complexity. Express slots are available when scheduled ahead of time.',
       sort_order: 2,
     },
     {
       id: 3,
-      question: 'Do you offer bulk thumbnail packages?',
+      question: 'Do you offer monthly packages?',
       answer:
-        'Yes. Monthly and bulk packages are available for creators uploading consistently who want unified channel branding and priority turnaround.',
+        'Yes. Bulk and monthly packages are available for creators uploading consistently with unified channel visuals.',
       sort_order: 3,
     },
     {
       id: 4,
       question: 'Can I request revisions?',
       answer:
-        'Yes, minor color, framing, and text adjustments are included so the final thumbnail matches your video hook before upload.',
+        'Yes, minor color, framing, and text adjustments are included so the final thumbnail matches your video before upload.',
       sort_order: 4,
     },
   ];
@@ -466,11 +466,10 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
   const testimonials: TestimonialRow[] = [
     {
       id: 1,
-      client_name: 'Aish',
-      client_role: 'YouTube Creator',
+      client_name: '',
+      client_role: '',
       rating: 5,
-      review_text:
-        'I use his thumbnails on every upload now — it saves me time and keeps every video sharp.',
+      review_text: 'Thumbnail looks really good bro',
       avatar_url: '',
       is_sample: 1,
       sort_order: 1,
@@ -478,11 +477,10 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
     },
     {
       id: 2,
-      client_name: 'Anchit',
-      client_role: 'Content Creator',
+      client_name: '',
+      client_role: '',
       rating: 5,
-      review_text:
-        'These thumbnails helped my videos get noticed and stand out much faster on the feed.',
+      review_text: 'Bhai thumbnail ekdum mast bana hai',
       avatar_url: '',
       is_sample: 1,
       sort_order: 2,
@@ -490,11 +488,10 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
     },
     {
       id: 3,
-      client_name: 'Krupa',
-      client_role: 'YouTube Creator',
+      client_name: '',
+      client_role: '',
       rating: 5,
-      review_text:
-        'High-quality, bold, and clickable — exactly what YouTube needs.',
+      review_text: "I'd rate this a solid 9 by 10 Amazing work",
       avatar_url: '',
       is_sample: 1,
       sort_order: 3,
@@ -502,11 +499,10 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
     },
     {
       id: 4,
-      client_name: 'Khyati',
-      client_role: 'YouTube Creator',
+      client_name: '',
+      client_role: '',
       rating: 5,
-      review_text:
-        'Super clean designs with clear communication. The workflow is smooth and professional.',
+      review_text: '10 by 10 bro the thumbnail looks fire',
       avatar_url: '',
       is_sample: 1,
       sort_order: 4,
@@ -514,11 +510,10 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
     },
     {
       id: 5,
-      client_name: 'Harsha',
-      client_role: 'YouTube Creator',
+      client_name: '',
+      client_role: '',
       rating: 5,
-      review_text:
-        'These thumbnails completely upgraded my channel look — way cleaner and more consistent.',
+      review_text: 'The quality is amazing. Keep it up',
       avatar_url: '',
       is_sample: 1,
       sort_order: 5,
@@ -526,14 +521,24 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
     },
     {
       id: 6,
-      client_name: 'Uddeshya',
-      client_role: 'Content Creator',
+      client_name: '',
+      client_role: '',
       rating: 5,
-      review_text:
-        'The designs are insanely eye-catching. My videos finally stand out in a crowded feed.',
+      review_text: 'Great work bro exactly what I wanted',
       avatar_url: '',
       is_sample: 1,
       sort_order: 6,
+      created_at: nowIso(),
+    },
+    {
+      id: 7,
+      client_name: '',
+      client_role: '',
+      rating: 5,
+      review_text: 'Really liked the overall look Great job',
+      avatar_url: '',
+      is_sample: 1,
+      sort_order: 7,
       created_at: nowIso(),
     },
   ];

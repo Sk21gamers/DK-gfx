@@ -14,6 +14,7 @@ import {
   LogOut,
   MessageSquareQuote,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -21,6 +22,36 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import CloudImage from './CloudImage';
+import { auth } from '../lib/firebase';
+import {
+  addFaqCloud,
+  addPortfolioCloud,
+  addServiceCloud,
+  addTestimonialCloud,
+  changeAdminPassword,
+  checkAdminLockStatus,
+  claimAdminOwnerOnce,
+  deleteFaqCloud,
+  deleteOrderCloud,
+  deletePortfolioCloud,
+  deleteServiceCloud,
+  deleteTestimonialCloud,
+  getFirebaseAuthErrorCode,
+  isUidAuthorizedAdmin,
+  loadAdminDashboardData,
+  saveCategoriesCloud,
+  saveSiteConfigCloud,
+  signInAdmin,
+  signOutAdmin,
+  updateFaqCloud,
+  updateOrderStatusCloud,
+  updatePortfolioCloud,
+  updateServiceCloud,
+  updateTestimonialCloud,
+} from '../lib/cms';
+import { deleteMediaAssetIfManaged, uploadMediaAsset } from '../lib/media';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_SECTION_ORDER,
@@ -28,7 +59,6 @@ import {
   DK_LOGO_URL,
   mergeSiteConfig,
   normalizeImageUrl,
-  sanitizeSiteConfigForWrite,
 } from '../lib/defaults';
 import type {
   FaqItem,
@@ -81,36 +111,56 @@ function broadcastSync(reason: string) {
   }
 }
 
-async function apiFetch(url: string, options: RequestInit = {}) {
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'fetch',
-    ...(options.headers as Record<string, string> | undefined),
-  };
-  if (options.body && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
+function mapAuthErrorMessage(err: unknown): { message: string; needsProviderToggle: boolean } {
+  const code = getFirebaseAuthErrorCode(err);
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      message:
+        'One-time Firebase setup needed: turn on Email/Password sign-in in Firebase Console, then come back and press Save Password & Enter.',
+      needsProviderToggle: true,
+    };
   }
-  return fetch(url, {
-    ...options,
-    headers,
-    credentials: 'include',
-    cache: 'no-store',
-  });
+  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+    return { message: 'Incorrect password.', needsProviderToggle: false };
+  }
+  if (code === 'auth/weak-password') {
+    return { message: 'Choose a password with at least 6 characters (8+ recommended).', needsProviderToggle: false };
+  }
+  if (code === 'auth/too-many-requests') {
+    return { message: 'Too many attempts. Please wait a few minutes and try again.', needsProviderToggle: false };
+  }
+  if (code === 'auth/network-request-failed') {
+    return { message: 'Network error. Please check your internet connection.', needsProviderToggle: false };
+  }
+  return {
+    message: err instanceof Error ? err.message : 'Sign-in failed. Please try again.',
+    needsProviderToggle: false,
+  };
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Could not read file.'));
-    reader.readAsDataURL(file);
-  });
+function formatCloudError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; path?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      if (parsed.error.toLowerCase().includes('permission')) {
+        return `Permission denied on ${parsed.path || 'cloud database'}. Try signing out and back in.`;
+      }
+      return parsed.error;
+    }
+  } catch {
+    // Not a JSON FirestoreErrorInfo payload
+  }
+  return raw.length > 160 ? `${raw.slice(0, 157)}...` : raw;
 }
 
 export default function AdminClient({ onBackToSite }: { onBackToSite: () => void }) {
   const [authReady, setAuthReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
-  const [envManaged, setEnvManaged] = useState(false);
+  const [lockCheckError, setLockCheckError] = useState('');
+  const [needsProviderToggle, setNeedsProviderToggle] = useState(false);
 
   // Strictly PASSWORD ONLY (no Google login, no email field, no Firebase Console)
   const [passwordInput, setPasswordInput] = useState('');
@@ -128,6 +178,9 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
 
   // Server state
   const [siteDraft, setSiteDraft] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const [savedSiteSnapshot, setSavedSiteSnapshot] = useState<string>(() =>
+    JSON.stringify(DEFAULT_SITE_CONFIG)
+  );
   const [savingSite, setSavingSite] = useState(false);
 
   const [orders, setOrders] = useState<OrderItem[]>([]);
@@ -142,16 +195,20 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
 
   // Portfolio add form
   const [newWorkTitle, setNewWorkTitle] = useState('');
-  const [newWorkCategory, setNewWorkCategory] = useState('Gaming');
+  const [newWorkCategory, setNewWorkCategory] = useState(DEFAULT_CATEGORIES[0]);
   const [newWorkRow, setNewWorkRow] = useState(1);
   const [newWorkSort, setNewWorkSort] = useState(23);
   const [newWorkUrl, setNewWorkUrl] = useState('');
-  const [newWorkData, setNewWorkData] = useState<string | null>(null);
+  const [newWorkFile, setNewWorkFile] = useState<File | null>(null);
   const [newWorkFileName, setNewWorkFileName] = useState('');
+  const [addingPortfolio, setAddingPortfolio] = useState(false);
+  const [replacingId, setReplacingId] = useState<string | null>(null);
   const [portfolioFilter, setPortfolioFilter] = useState('All');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const logoFileRef = useRef<HTMLInputElement | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const authInFlightRef = useRef(false);
+  const authCheckSeqRef = useRef(0);
 
   // Categories manager
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -174,194 +231,108 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   // FAQ add form
   const [newFaq, setNewFaq] = useState({ question: '', answer: '', sort_order: 5 });
 
-  // Testimonial add form
+  // Review add form
   const [newTestimonial, setNewTestimonial] = useState({
     client_name: '',
-    client_role: 'YouTube Creator',
+    client_role: '',
     rating: 5,
     review_text: '',
-    sort_order: 4,
+    sort_order: 8,
   });
 
   const flash = useCallback((kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
     window.setTimeout(() => {
       setNotice((prev) => (prev?.text === text ? null : prev));
-    }, 3800);
+    }, kind === 'err' ? 6500 : 3800);
   }, []);
 
   const loadDashboard = useCallback(async () => {
-    const res = await apiFetch('/api/admin/dashboard');
-    if (res.status === 401) {
-      setAuthenticated(false);
-      return;
+    try {
+      const data = await loadAdminDashboardData();
+      const merged = mergeSiteConfig(data.siteConfig);
+      setSiteDraft(merged);
+      setSavedSiteSnapshot(JSON.stringify(merged));
+      setPortfolio(data.portfolio);
+      setNewWorkSort(data.portfolio.length + 1);
+      setServices(data.services);
+      setFaqs(data.faqs);
+      setTestimonials(data.testimonials);
+      setNewTestimonial((prev) => ({ ...prev, sort_order: data.testimonials.length + 1 }));
+      setOrders(data.orders);
+    } catch (err) {
+      console.error('Failed to load admin dashboard:', err);
+      flash('err', formatCloudError(err, 'Could not load cloud data. Check connection and retry.'));
     }
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      siteConfig?: Partial<SiteConfig>;
-      categories?: string[];
-      portfolio?: Array<{
-        id: number | string;
-        title?: string;
-        category?: string;
-        row_group?: number;
-        image_url?: string;
-        sort_order?: number;
-      }>;
-      services?: Array<{
-        id: number | string;
-        title?: string;
-        description?: string;
-        icon?: string;
-        service_option?: string;
-        sort_order?: number;
-      }>;
-      faqs?: Array<{
-        id: number | string;
-        question?: string;
-        answer?: string;
-        sort_order?: number;
-      }>;
-      testimonials?: Array<{
-        id: number | string;
-        client_name?: string;
-        client_role?: string;
-        rating?: number;
-        review_text?: string;
-        avatar_url?: string;
-        is_sample?: number;
-        sort_order?: number;
-      }>;
-      orders?: Array<{
-        id: number | string;
-        order_code?: string;
-        full_name?: string;
-        contact?: string;
-        service?: string;
-        status?: OrderItem['status'];
-        created_at?: string;
-      }>;
-    };
-
-    const categories =
-      Array.isArray(data.categories) && data.categories.length > 0
-        ? data.categories
-        : DEFAULT_CATEGORIES;
-
-    setSiteDraft(
-      mergeSiteConfig({
-        ...(data.siteConfig || {}),
-        categories,
-      })
-    );
-
-    if (Array.isArray(data.portfolio)) {
-      const list = data.portfolio.map((row) => ({
-        id: String(row.id),
-        title: String(row.title ?? ''),
-        category: String(row.category ?? 'Gaming'),
-        row_group: [1, 2, 3].includes(Number(row.row_group)) ? Number(row.row_group) : 1,
-        image_url: String(row.image_url ?? ''),
-        sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
-      }));
-      setPortfolio(list);
-      setNewWorkSort(list.length + 1);
-    }
-
-    if (Array.isArray(data.services)) {
-      setServices(
-        data.services.map((row) => ({
-          id: String(row.id),
-          title: String(row.title ?? ''),
-          description: String(row.description ?? ''),
-          icon: ['gamepad', 'cube', 'layers', 'sparkles'].includes(String(row.icon))
-            ? (String(row.icon) as ServiceItem['icon'])
-            : 'sparkles',
-          service_option: String(row.service_option || row.title || ''),
-          sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
-        }))
-      );
-    }
-
-    if (Array.isArray(data.faqs)) {
-      setFaqs(
-        data.faqs.map((row) => ({
-          id: String(row.id),
-          question: String(row.question ?? ''),
-          answer: String(row.answer ?? ''),
-          sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
-        }))
-      );
-    }
-
-    if (Array.isArray(data.testimonials)) {
-      const list = data.testimonials.map((row) => ({
-        id: String(row.id),
-        client_name: String(row.client_name ?? ''),
-        client_role: String(row.client_role ?? ''),
-        rating: Math.min(5, Math.max(1, Number(row.rating || 5))),
-        review_text: String(row.review_text ?? ''),
-        avatar_url: String(row.avatar_url ?? ''),
-        is_sample: Number(row.is_sample || 0),
-        sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
-      }));
-      setTestimonials(list);
-      setNewTestimonial((prev) => ({ ...prev, sort_order: list.length + 1 }));
-    }
-
-    if (Array.isArray(data.orders)) {
-      setOrders(
-        data.orders.map((row) => ({
-          id: String(row.id),
-          order_code: String(row.order_code ?? ''),
-          full_name: String(row.full_name ?? ''),
-          contact: String(row.contact ?? ''),
-          service: String(row.service ?? ''),
-          status: (['new', 'in_progress', 'completed', 'archived'].includes(String(row.status))
-            ? String(row.status)
-            : 'new') as OrderItem['status'],
-          createdAt: row.created_at || null,
-        }))
-      );
-    }
-  }, []);
+  }, [flash]);
 
   const checkSession = useCallback(async () => {
+    const seq = ++authCheckSeqRef.current;
+    setLockCheckError('');
     try {
-      const res = await apiFetch('/api/admin/session');
-      if (res.ok) {
-        const data = (await res.json()) as {
-          authenticated?: boolean;
-          setupRequired?: boolean;
-          envManaged?: boolean;
-        };
-        setAuthenticated(Boolean(data.authenticated));
-        setSetupRequired(Boolean(data.setupRequired));
-        setEnvManaged(Boolean(data.envManaged));
+      const lock = await checkAdminLockStatus();
+      if (seq !== authCheckSeqRef.current) return;
+      setSetupRequired(!lock.exists);
+      const user = auth.currentUser;
+      if (user && lock.exists) {
+        const ok = await isUidAuthorizedAdmin(user.uid);
+        if (seq !== authCheckSeqRef.current) return;
+        setAuthenticated(ok);
+      } else {
+        setAuthenticated(false);
       }
     } catch (err) {
-      console.error('Session check failed:', err);
+      if (seq !== authCheckSeqRef.current) return;
+      console.error('Admin lock check failed:', err);
+      // Never falsely show "Set Admin Password" when cloud check fails
+      setLockCheckError('Could not connect to cloud database. Please check your internet and retry.');
+      setAuthenticated(false);
     } finally {
-      setAuthReady(true);
+      if (seq === authCheckSeqRef.current) setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
-    void checkSession();
-  }, [checkSession]);
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (authInFlightRef.current) return;
+      const seq = ++authCheckSeqRef.current;
+      try {
+        const lock = await checkAdminLockStatus();
+        if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
+        setLockCheckError('');
+        setSetupRequired(!lock.exists);
+        if (user && lock.exists) {
+          const ok = await isUidAuthorizedAdmin(user.uid);
+          if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
+          setAuthenticated(ok);
+        } else {
+          setAuthenticated(false);
+        }
+      } catch (err) {
+        if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
+        console.error('Auth/lock sync error:', err);
+        setLockCheckError('Could not connect to cloud database. Please check your internet and retry.');
+        setAuthenticated(false);
+      } finally {
+        if (active && !authInFlightRef.current) setAuthReady(true);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (!authReady || !authenticated) return;
     void loadDashboard();
-    const timer = window.setInterval(() => {
-      void loadDashboard();
-    }, 15000);
-    return () => window.clearInterval(timer);
   }, [authReady, authenticated, loadDashboard]);
 
   const handlePasswordAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setNeedsProviderToggle(false);
 
     if (setupRequired && passwordInput.length < 8) {
       setAuthError('Password must be at least 8 characters.');
@@ -372,26 +343,28 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
 
+    authInFlightRef.current = true;
+    authCheckSeqRef.current += 1;
     setAuthSubmitting(true);
     try {
-      const endpoint = setupRequired ? '/api/admin/setup' : '/api/admin/login';
-      const res = await apiFetch(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok) {
-        setAuthError(json.error || 'Sign-in failed.');
-        return;
+      if (setupRequired) {
+        await claimAdminOwnerOnce(passwordInput);
+      } else {
+        await signInAdmin(passwordInput);
       }
       setPasswordInput('');
       setConfirmPassword('');
       setSetupRequired(false);
       setAuthenticated(true);
+      setAuthReady(true);
       await loadDashboard();
-    } catch {
-      setAuthError('Could not connect to server.');
+      broadcastSync('admin-login');
+    } catch (err) {
+      const mapped = mapAuthErrorMessage(err);
+      setAuthError(mapped.message);
+      setNeedsProviderToggle(mapped.needsProviderToggle);
     } finally {
+      authInFlightRef.current = false;
       setAuthSubmitting(false);
     }
   };
@@ -403,28 +376,20 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch('/api/admin/password', {
-        method: 'PUT',
-        body: JSON.stringify({ currentPassword, newPassword }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok) {
-        flash('err', json.error || 'Could not change password.');
-        return;
-      }
+      await changeAdminPassword(currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
-      flash('ok', 'Admin password updated.');
-    } catch {
-      flash('err', 'Could not change password.');
+      flash('ok', 'Admin password updated permanently.');
+    } catch (err) {
+      flash('err', mapAuthErrorMessage(err).message || 'Could not change password.');
     }
   };
 
   const handleLogout = async () => {
     try {
-      await apiFetch('/api/admin/logout', { method: 'POST' });
+      await signOutAdmin();
     } catch {
-      // Ignore logout network error
+      // Ignore logout error
     }
     setAuthenticated(false);
   };
@@ -433,21 +398,14 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     if (e) e.preventDefault();
     setSavingSite(true);
     try {
-      const payload = sanitizeSiteConfigForWrite(overrideConfig || siteDraft);
-      const { categories: _cats, ...siteOnly } = payload;
-      const res = await apiFetch('/api/admin/site-config', {
-        method: 'PUT',
-        body: JSON.stringify(siteOnly),
-      });
-      if (!res.ok) {
-        const json = (await res.json()) as { error?: string };
-        flash('err', json.error || 'Could not save site settings.');
-        return;
-      }
+      const saved = await saveSiteConfigCloud(overrideConfig || siteDraft);
+      setSiteDraft(saved);
+      setSavedSiteSnapshot(JSON.stringify(saved));
       broadcastSync('site-config');
-      flash('ok', 'All site changes saved live.');
-    } catch {
-      flash('err', 'Could not save site settings.');
+      flash('ok', 'All site changes saved live across all devices.');
+    } catch (err) {
+      console.error('Save site config failed:', err);
+      flash('err', formatCloudError(err, 'Could not save site settings.'));
     } finally {
       setSavingSite(false);
     }
@@ -470,65 +428,74 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch('/api/admin/categories', {
-        method: 'PUT',
-        body: JSON.stringify({ categories: cleaned }),
-      });
-      if (!res.ok) {
-        flash('err', 'Could not save categories.');
-        return;
-      }
-      setSiteDraft((prev) => ({ ...prev, categories: cleaned }));
+      const saved = await saveCategoriesCloud(siteDraft, cleaned);
+      setSiteDraft(saved);
+      setSavedSiteSnapshot(JSON.stringify(saved));
       broadcastSync('categories');
       flash('ok', 'Categories updated live.');
-    } catch {
-      flash('err', 'Could not save categories.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not save categories.'));
     }
   };
 
-  const handleNewImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleNewImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      flash('err', 'Image size must be under 8 MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      flash('err', 'Image size must be under 15 MB.');
       return;
     }
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setNewWorkData(dataUrl);
-      setNewWorkFileName(file.name);
-      setNewWorkUrl('');
-    } catch {
-      flash('err', 'Could not read image file.');
-    }
+    setNewWorkFile(file);
+    setNewWorkFileName(file.name);
+    setNewWorkUrl('');
   };
 
   const handleUploadAboutLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      flash('err', 'Logo image must be under 8 MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      flash('err', 'Logo image must be under 15 MB.');
       return;
     }
     setUploadingLogo(true);
+    const oldLogoUrl = siteDraft.aboutLogoUrl;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const res = await apiFetch('/api/admin/upload-image', {
-        method: 'POST',
-        body: JSON.stringify({ imageData: dataUrl, prefix: 'logo' }),
-      });
-      const json = (await res.json()) as { ok?: boolean; url?: string; error?: string };
-      if (!res.ok || !json.url) {
-        flash('err', json.error || 'Could not upload logo.');
-        return;
+      const mediaRef = await uploadMediaAsset(file, 'logo');
+      const nextDraft = { ...siteDraft, aboutLogoUrl: mediaRef };
+      const saved = await saveSiteConfigCloud(nextDraft);
+      setSiteDraft(saved);
+      setSavedSiteSnapshot(JSON.stringify(saved));
+      if (oldLogoUrl && oldLogoUrl !== mediaRef) {
+        await deleteMediaAssetIfManaged(oldLogoUrl);
       }
-      setSiteDraft((prev) => ({ ...prev, aboutLogoUrl: json.url! }));
-      flash('ok', 'Logo uploaded. Click Save All Changes to publish.');
-    } catch {
-      flash('err', 'Could not upload logo.');
+      broadcastSync('logo-update');
+      flash('ok', 'Logo uploaded & saved live on all devices.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not upload logo.'));
     } finally {
       setUploadingLogo(false);
       if (logoFileRef.current) logoFileRef.current.value = '';
+    }
+  };
+
+  const handleReplacePortfolioImage = async (item: PortfolioItem, file: File) => {
+    if (file.size > 15 * 1024 * 1024) {
+      flash('err', 'Image size must be under 15 MB.');
+      return;
+    }
+    setReplacingId(item.id);
+    const prevUrl = item.image_url;
+    try {
+      const mediaRef = await uploadMediaAsset(file, 'thumbnail');
+      const updatedItem: PortfolioItem = { ...item, image_url: mediaRef };
+      await updatePortfolioCloud(updatedItem, prevUrl);
+      setPortfolio((prev) => prev.map((p) => (p.id === item.id ? updatedItem : p)));
+      broadcastSync('portfolio-update');
+      flash('ok', 'Thumbnail replaced & saved live on all devices.');
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Could not replace thumbnail.');
+    } finally {
+      setReplacingId(null);
     }
   };
 
@@ -551,60 +518,34 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
 
   const handleAddPortfolio = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = newWorkData ? '' : normalizeImageUrl(newWorkUrl);
-    if (!newWorkData && !url) {
+    const url = newWorkFile ? '' : normalizeImageUrl(newWorkUrl);
+    if (!newWorkFile && !url) {
       flash('err', 'Upload an image or paste a valid URL / Google Drive link.');
       return;
     }
+    setAddingPortfolio(true);
     try {
-      const res = await apiFetch('/api/admin/portfolio', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: newWorkTitle.trim().slice(0, 120),
-          category: (newWorkCategory || availableCategories[0] || 'Gaming').slice(0, 40),
-          row_group: [1, 2, 3].includes(newWorkRow) ? newWorkRow : 1,
-          sort_order: Number.isFinite(newWorkSort) ? newWorkSort : portfolio.length + 1,
-          image_url: url,
-          imageData: newWorkData || undefined,
-        }),
+      const finalUrl = newWorkFile ? await uploadMediaAsset(newWorkFile, 'thumbnail') : url;
+      const created = await addPortfolioCloud({
+        title: newWorkTitle.trim().slice(0, 120),
+        category: (newWorkCategory || availableCategories[0] || 'Selected').slice(0, 40),
+        row_group: [1, 2, 3].includes(newWorkRow) ? newWorkRow : 1,
+        sort_order: Number.isFinite(newWorkSort) ? newWorkSort : portfolio.length + 1,
+        image_url: finalUrl,
       });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        item?: {
-          id: number | string;
-          title: string;
-          category: string;
-          row_group: number;
-          image_url: string;
-          sort_order: number;
-        };
-      };
-      if (!res.ok || !json.item) {
-        flash('err', json.error || 'Could not add thumbnail.');
-        return;
-      }
-      setPortfolio((prev) => [
-        ...prev,
-        {
-          id: String(json.item!.id),
-          title: json.item!.title,
-          category: json.item!.category,
-          row_group: json.item!.row_group,
-          image_url: json.item!.image_url,
-          sort_order: json.item!.sort_order,
-        },
-      ]);
+      setPortfolio((prev) => [...prev, created].sort((a, b) => a.sort_order - b.sort_order));
       setNewWorkTitle('');
       setNewWorkUrl('');
-      setNewWorkData(null);
+      setNewWorkFile(null);
       setNewWorkFileName('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       setNewWorkSort(portfolio.length + 2);
       broadcastSync('portfolio-add');
-      flash('ok', 'Thumbnail added live to gallery.');
-    } catch {
-      flash('err', 'Could not add thumbnail.');
+      flash('ok', 'Thumbnail uploaded & live across all devices.');
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Could not add thumbnail.');
+    } finally {
+      setAddingPortfolio(false);
     }
   };
 
@@ -615,25 +556,15 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          title: item.title.trim().slice(0, 120),
-          category: item.category.trim().slice(0, 40) || 'Gaming',
-          row_group: [1, 2, 3].includes(Number(item.row_group)) ? Number(item.row_group) : 1,
-          image_url: safeUrl,
-          sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : 0,
-        }),
-      });
-      if (!res.ok) {
-        const json = (await res.json()) as { error?: string };
-        flash('err', json.error || 'Could not update thumbnail.');
-        return;
-      }
+      const updated = { ...item, image_url: safeUrl };
+      await updatePortfolioCloud(updated);
+      setPortfolio((prev) =>
+        prev.map((p) => (p.id === item.id ? updated : p)).sort((a, b) => a.sort_order - b.sort_order)
+      );
       broadcastSync('portfolio-update');
-      flash('ok', 'Thumbnail saved live.');
-    } catch {
-      flash('err', 'Could not update thumbnail.');
+      flash('ok', 'Thumbnail saved live across all devices.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not update thumbnail.'));
     }
   };
 
@@ -644,19 +575,15 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     setPendingDelete(null);
+    const target = portfolio.find((p) => p.id === id);
+    if (!target) return;
     try {
-      const res = await apiFetch(`/api/admin/portfolio/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) {
-        flash('err', 'Could not delete thumbnail.');
-        return;
-      }
+      await deletePortfolioCloud(target);
       setPortfolio((prev) => prev.filter((p) => p.id !== id));
       broadcastSync('portfolio-delete');
-      flash('ok', 'Thumbnail deleted.');
-    } catch {
-      flash('err', 'Could not delete thumbnail.');
+      flash('ok', 'Thumbnail deleted live.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not delete thumbnail.'));
     }
   };
 
@@ -667,44 +594,16 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch('/api/admin/services', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: newService.title.trim().slice(0, 120),
-          description: newService.description.trim().slice(0, 500),
-          icon: newService.icon,
-          service_option: (newService.service_option || newService.title).trim().slice(0, 80),
-          sort_order: Number.isFinite(newService.sort_order)
-            ? newService.sort_order
-            : services.length + 1,
-        }),
+      const created = await addServiceCloud({
+        title: newService.title.trim().slice(0, 120),
+        description: newService.description.trim().slice(0, 500),
+        icon: newService.icon,
+        service_option: (newService.service_option || newService.title).trim().slice(0, 80),
+        sort_order: Number.isFinite(newService.sort_order)
+          ? newService.sort_order
+          : services.length + 1,
       });
-      const json = (await res.json()) as {
-        error?: string;
-        service?: {
-          id: number | string;
-          title: string;
-          description: string;
-          icon: ServiceItem['icon'];
-          service_option: string;
-          sort_order: number;
-        };
-      };
-      if (!res.ok || !json.service) {
-        flash('err', json.error || 'Could not add service.');
-        return;
-      }
-      setServices((prev) => [
-        ...prev,
-        {
-          id: String(json.service!.id),
-          title: json.service!.title,
-          description: json.service!.description,
-          icon: json.service!.icon,
-          service_option: json.service!.service_option,
-          sort_order: json.service!.sort_order,
-        },
-      ]);
+      setServices((prev) => [...prev, created].sort((a, b) => a.sort_order - b.sort_order));
       setNewService({
         title: '',
         description: '',
@@ -714,8 +613,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       });
       broadcastSync('service-add');
       flash('ok', 'Service added live.');
-    } catch {
-      flash('err', 'Could not add service.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not add service.'));
     }
   };
 
@@ -725,24 +624,11 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch(`/api/admin/services/${encodeURIComponent(svc.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          title: svc.title.trim().slice(0, 120),
-          description: svc.description.trim().slice(0, 500),
-          icon: svc.icon,
-          service_option: (svc.service_option || svc.title).trim().slice(0, 80),
-          sort_order: Number.isFinite(Number(svc.sort_order)) ? Number(svc.sort_order) : 0,
-        }),
-      });
-      if (!res.ok) {
-        flash('err', 'Could not update service.');
-        return;
-      }
+      await updateServiceCloud(svc);
       broadcastSync('service-update');
       flash('ok', 'Service saved live.');
-    } catch {
-      flash('err', 'Could not update service.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not update service.'));
     }
   };
 
@@ -754,18 +640,12 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     }
     setPendingDelete(null);
     try {
-      const res = await apiFetch(`/api/admin/services/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) {
-        flash('err', 'Could not delete service.');
-        return;
-      }
+      await deleteServiceCloud(id);
       setServices((prev) => prev.filter((s) => s.id !== id));
       broadcastSync('service-delete');
       flash('ok', 'Service deleted.');
-    } catch {
-      flash('err', 'Could not delete service.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not delete service.'));
     }
   };
 
@@ -776,36 +656,17 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch('/api/admin/faqs', {
-        method: 'POST',
-        body: JSON.stringify({
-          question: newFaq.question.trim().slice(0, 240),
-          answer: newFaq.answer.trim().slice(0, 1000),
-          sort_order: Number.isFinite(newFaq.sort_order) ? newFaq.sort_order : faqs.length + 1,
-        }),
+      const created = await addFaqCloud({
+        question: newFaq.question.trim().slice(0, 240),
+        answer: newFaq.answer.trim().slice(0, 1000),
+        sort_order: Number.isFinite(newFaq.sort_order) ? newFaq.sort_order : faqs.length + 1,
       });
-      const json = (await res.json()) as {
-        error?: string;
-        faq?: { id: number | string; question: string; answer: string; sort_order: number };
-      };
-      if (!res.ok || !json.faq) {
-        flash('err', json.error || 'Could not add FAQ.');
-        return;
-      }
-      setFaqs((prev) => [
-        ...prev,
-        {
-          id: String(json.faq!.id),
-          question: json.faq!.question,
-          answer: json.faq!.answer,
-          sort_order: json.faq!.sort_order,
-        },
-      ]);
+      setFaqs((prev) => [...prev, created].sort((a, b) => a.sort_order - b.sort_order));
       setNewFaq({ question: '', answer: '', sort_order: faqs.length + 2 });
       broadcastSync('faq-add');
       flash('ok', 'FAQ added live.');
-    } catch {
-      flash('err', 'Could not add FAQ.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not add FAQ.'));
     }
   };
 
@@ -815,22 +676,11 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     try {
-      const res = await apiFetch(`/api/admin/faqs/${encodeURIComponent(faq.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          question: faq.question.trim().slice(0, 240),
-          answer: faq.answer.trim().slice(0, 1000),
-          sort_order: Number.isFinite(Number(faq.sort_order)) ? Number(faq.sort_order) : 0,
-        }),
-      });
-      if (!res.ok) {
-        flash('err', 'Could not save FAQ.');
-        return;
-      }
+      await updateFaqCloud(faq);
       broadcastSync('faq-update');
       flash('ok', 'FAQ saved live.');
-    } catch {
-      flash('err', 'Could not save FAQ.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not save FAQ.'));
     }
   };
 
@@ -842,104 +692,57 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     }
     setPendingDelete(null);
     try {
-      const res = await apiFetch(`/api/admin/faqs/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) {
-        flash('err', 'Could not delete FAQ.');
-        return;
-      }
+      await deleteFaqCloud(id);
       setFaqs((prev) => prev.filter((f) => f.id !== id));
       broadcastSync('faq-delete');
       flash('ok', 'FAQ deleted.');
-    } catch {
-      flash('err', 'Could not delete FAQ.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not delete FAQ.'));
     }
   };
 
   const handleAddTestimonial = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTestimonial.client_name.trim() || !newTestimonial.review_text.trim()) {
-      flash('err', 'Client name and review text are required.');
+    if (!newTestimonial.review_text.trim()) {
+      flash('err', 'Review text is required.');
       return;
     }
     try {
-      const res = await apiFetch('/api/admin/testimonials', {
-        method: 'POST',
-        body: JSON.stringify({
-          client_name: newTestimonial.client_name.trim(),
-          client_role: newTestimonial.client_role.trim(),
-          rating: newTestimonial.rating,
-          review_text: newTestimonial.review_text.trim(),
-          is_sample: 0,
-          sort_order: newTestimonial.sort_order,
-        }),
+      const created = await addTestimonialCloud({
+        client_name: newTestimonial.client_name.trim(),
+        client_role: newTestimonial.client_role.trim(),
+        rating: newTestimonial.rating,
+        review_text: newTestimonial.review_text.trim(),
+        avatar_url: '',
+        is_sample: 0,
+        sort_order: newTestimonial.sort_order,
       });
-      const json = (await res.json()) as {
-        testimonial?: {
-          id: number | string;
-          client_name?: string;
-          client_role?: string;
-          rating?: number;
-          review_text?: string;
-          avatar_url?: string;
-          is_sample?: number;
-          sort_order?: number;
-        };
-        error?: string;
-      };
-      if (!res.ok || !json.testimonial) {
-        flash('err', json.error || 'Could not add testimonial.');
-        return;
-      }
-      const created: TestimonialItem = {
-        id: String(json.testimonial.id),
-        client_name: String(json.testimonial.client_name ?? ''),
-        client_role: String(json.testimonial.client_role ?? ''),
-        rating: Math.min(5, Math.max(1, Number(json.testimonial.rating || 5))),
-        review_text: String(json.testimonial.review_text ?? ''),
-        avatar_url: String(json.testimonial.avatar_url ?? ''),
-        is_sample: Number(json.testimonial.is_sample || 0),
-        sort_order: Number(json.testimonial.sort_order || 0),
-      };
-      setTestimonials((prev) =>
-        [...prev, created].sort((a, b) => a.sort_order - b.sort_order)
-      );
+      setTestimonials((prev) => [...prev, created].sort((a, b) => a.sort_order - b.sort_order));
       setNewTestimonial({
         client_name: '',
-        client_role: 'YouTube Creator',
+        client_role: '',
         rating: 5,
         review_text: '',
         sort_order: testimonials.length + 2,
       });
       broadcastSync('testimonial-add');
-      flash('ok', 'Testimonial added.');
-    } catch {
-      flash('err', 'Could not add testimonial.');
+      flash('ok', 'Review added live.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not add review.'));
     }
   };
 
   const handleSaveTestimonial = async (item: TestimonialItem) => {
+    if (!item.review_text.trim()) {
+      flash('err', 'Review text is required.');
+      return;
+    }
     try {
-      const res = await apiFetch(`/api/admin/testimonials/${encodeURIComponent(item.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          client_name: item.client_name.trim(),
-          client_role: item.client_role.trim(),
-          rating: item.rating,
-          review_text: item.review_text.trim(),
-          is_sample: 0,
-          sort_order: item.sort_order,
-        }),
-      });
-      if (!res.ok) {
-        flash('err', 'Could not update testimonial.');
-        return;
-      }
+      await updateTestimonialCloud({ ...item, is_sample: 0 });
       broadcastSync('testimonial-update');
-      flash('ok', 'Testimonial saved.');
-    } catch {
-      flash('err', 'Could not update testimonial.');
+      flash('ok', 'Review saved live.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not update review.'));
     }
   };
 
@@ -951,35 +754,22 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     }
     setPendingDelete(null);
     try {
-      const res = await apiFetch(`/api/admin/testimonials/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) {
-        flash('err', 'Could not delete testimonial.');
-        return;
-      }
+      await deleteTestimonialCloud(id);
       setTestimonials((prev) => prev.filter((t) => t.id !== id));
       broadcastSync('testimonial-delete');
-      flash('ok', 'Testimonial deleted.');
-    } catch {
-      flash('err', 'Could not delete testimonial.');
+      flash('ok', 'Testimonial deleted live.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not delete testimonial.'));
     }
   };
 
   const handleOrderStatus = async (order: OrderItem, status: OrderItem['status']) => {
     try {
-      const res = await apiFetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({ status }),
-      });
-      if (!res.ok) {
-        flash('err', 'Could not update order.');
-        return;
-      }
+      await updateOrderStatusCloud(order.id, status);
       setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status } : o)));
       flash('ok', `Order ${order.order_code} updated.`);
-    } catch {
-      flash('err', 'Could not update order.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not update order.'));
     }
   };
 
@@ -991,17 +781,11 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     }
     setPendingDelete(null);
     try {
-      const res = await apiFetch(`/api/admin/orders/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) {
-        flash('err', 'Could not delete order.');
-        return;
-      }
+      await deleteOrderCloud(id);
       setOrders((prev) => prev.filter((o) => o.id !== id));
       flash('ok', 'Order deleted.');
-    } catch {
-      flash('err', 'Could not delete order.');
+    } catch (err) {
+      flash('err', formatCloudError(err, 'Could not delete order.'));
     }
   };
 
@@ -1048,6 +832,10 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   }, [portfolio, portfolioFilter]);
 
   const availableCategories = siteDraft.categories?.length ? siteDraft.categories : DEFAULT_CATEGORIES;
+  const hasUnsavedSiteChanges = useMemo(
+    () => JSON.stringify(siteDraft) !== savedSiteSnapshot,
+    [siteDraft, savedSiteSnapshot]
+  );
 
   if (!authReady) {
     return (
@@ -1057,7 +845,38 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     );
   }
 
-  // Strictly PASSWORD ONLY login (NO Google login, NO email, NO Firebase Console)
+  if (lockCheckError && !authenticated) {
+    return (
+      <div className="dk-edge-gradient flex min-h-screen flex-col items-center justify-center px-5 py-12">
+        <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white p-7 text-center sm:p-8">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-200 bg-neutral-50">
+            <Lock className="h-4 w-4 text-neutral-900" />
+          </div>
+          <h1 className="mt-5 text-lg font-semibold tracking-tight text-neutral-950">
+            Connection Issue
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed text-neutral-500">{lockCheckError}</p>
+          <button
+            type="button"
+            onClick={() => void checkSession()}
+            className="mt-5 h-10 w-full rounded-lg bg-neutral-950 text-xs font-medium text-white hover:bg-neutral-800"
+          >
+            Retry Connection
+          </button>
+          <button
+            type="button"
+            onClick={onBackToSite}
+            className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-950"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Return to portfolio
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Strictly PASSWORD ONLY login (NO Google login, NO email field)
   if (!authenticated) {
     return (
       <div className="dk-edge-gradient flex min-h-screen flex-col items-center justify-center px-5 py-12">
@@ -1070,7 +889,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-neutral-500">
             {setupRequired
-              ? 'Create your admin password once. No email or Google login needed.'
+              ? 'Create your admin password once. It saves permanently in the cloud across all phones & deploys.'
               : 'Enter your admin password to edit everything live.'}
           </p>
 
@@ -1111,9 +930,19 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             )}
 
             {authError && (
-              <p role="alert" className="rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2 text-xs font-medium text-neutral-900">
-                {authError}
-              </p>
+              <div role="alert" className="space-y-2 rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2.5 text-xs font-medium text-neutral-900">
+                <p>{authError}</p>
+                {needsProviderToggle && (
+                  <a
+                    href="https://console.firebase.google.com/project/sustained-bonus-8v4kj/authentication/providers"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block underline underline-offset-2 hover:text-neutral-700"
+                  >
+                    Open Firebase Console → Enable Email/Password
+                  </a>
+                )}
+              </div>
             )}
 
             <button
@@ -1146,7 +975,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     { id: 'orders', label: 'Orders', icon: <Inbox className="h-4 w-4" />, count: orders.length },
     { id: 'content', label: 'Edit Everything', icon: <FileText className="h-4 w-4" /> },
     { id: 'portfolio', label: 'Portfolio', icon: <ImageIcon className="h-4 w-4" />, count: portfolio.length },
-    { id: 'testimonials', label: 'Testimonials', icon: <MessageSquareQuote className="h-4 w-4" />, count: testimonials.length },
+    { id: 'testimonials', label: 'Reviews', icon: <MessageSquareQuote className="h-4 w-4" />, count: testimonials.length },
     { id: 'categories', label: 'Categories', icon: <Tag className="h-4 w-4" />, count: availableCategories.length },
     { id: 'services', label: 'Services', icon: <Layers className="h-4 w-4" />, count: services.length },
     { id: 'faqs', label: 'FAQ', icon: <HelpCircle className="h-4 w-4" />, count: faqs.length },
@@ -1257,16 +1086,26 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     Orders sync directly from your website and stay protected by your admin password.
                   </p>
                 </div>
-                {orders.length > 0 && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleExportOrdersCsv}
+                    onClick={() => void loadDashboard()}
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    Export CSV
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Refresh
                   </button>
-                )}
+                  {orders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleExportOrdersCsv}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export CSV
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1369,11 +1208,16 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             <form onSubmit={(e) => handleSaveSiteConfig(e)} className="space-y-5">
               <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 px-5 py-4 backdrop-blur-md">
                 <div>
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">
-                    Edit Everything
+                  <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-neutral-950">
+                    <span>Edit Everything</span>
+                    {hasUnsavedSiteChanges && (
+                      <span className="rounded bg-neutral-950 px-2 py-0.5 text-[10px] font-medium text-white">
+                        Unsaved
+                      </span>
+                    )}
                   </h2>
                   <p className="text-xs text-neutral-500">
-                    Every update saves directly to your server and syncs live to the public portfolio.
+                    Every update saves directly to the cloud and syncs live to the main portfolio.
                   </p>
                 </div>
                 <button
@@ -1399,7 +1243,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Instagram URL<input type="url" maxLength={300} value={siteDraft.instagramUrl} onChange={(e) => setSiteDraft({ ...siteDraft, instagramUrl: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Nav Link (Work)<input type="text" maxLength={40} value={siteDraft.navWorkLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navWorkLabel: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Nav Link (About)<input type="text" maxLength={40} value={siteDraft.navAboutLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navAboutLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Nav Link (Testimonials)<input type="text" maxLength={40} value={siteDraft.navTestimonialsLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navTestimonialsLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link (Reviews)<input type="text" maxLength={40} value={siteDraft.navTestimonialsLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navTestimonialsLabel: e.target.value })} className={inputCls} /></label>
                 </div>
               </div>
 
@@ -1423,7 +1267,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                         min={10}
                         max={200}
                         value={siteDraft.marqueeSpeed}
-                        onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(200, Number(e.target.value) || 96)) })}
+                        onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(200, Number(e.target.value) || 118)) })}
                         className="w-full accent-neutral-950"
                       />
                       <input
@@ -1431,7 +1275,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                         min={10}
                         max={200}
                         value={siteDraft.marqueeSpeed}
-                        onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(200, Number(e.target.value) || 96)) })}
+                        onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(200, Number(e.target.value) || 118)) })}
                         className="h-9 w-20 rounded-lg border border-neutral-200 bg-white px-2.5 font-mono text-xs tabular-nums"
                       />
                     </div>
@@ -1520,7 +1364,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     const meta: Record<SectionId, { label: string; toggleKey: 'showWork' | 'showAbout' | 'showTestimonials' }> = {
                       work: { label: 'My Recent Work', toggleKey: 'showWork' },
                       about: { label: 'About Me', toggleKey: 'showAbout' },
-                      testimonials: { label: 'Testimonials', toggleKey: 'showTestimonials' },
+                      testimonials: { label: 'Reviews', toggleKey: 'showTestimonials' },
                     };
                     const item = meta[id];
                     return (
@@ -1613,7 +1457,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                 </div>
                 <div className="flex flex-wrap items-center gap-4 rounded-xl border border-neutral-200 bg-neutral-50/70 p-4">
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border border-neutral-200 bg-white">
-                    <img
+                    <CloudImage
                       src={siteDraft.aboutLogoUrl || DK_LOGO_URL}
                       alt="About logo preview"
                       className="h-full w-full object-cover"
@@ -1697,15 +1541,15 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="block text-xs font-medium text-neutral-700">Footer Style
                     <select
-                      value={siteDraft.footerStyle || 'royal-amber'}
+                      value={siteDraft.footerStyle || 'monochrome'}
                       onChange={(e) => setSiteDraft({ ...siteDraft, footerStyle: e.target.value as FooterStyle })}
                       className={inputCls}
                     >
+                      <option value="monochrome">White &amp; Light Grey Gradient</option>
                       <option value="royal-amber">Royal Amber Glow</option>
-                      <option value="monochrome">White-Grey Monochrome</option>
                     </select>
                   </label>
-                  <label className="block text-xs font-medium text-neutral-700">Top Status Line<input type="text" maxLength={80} value={siteDraft.footerAvailability} onChange={(e) => setSiteDraft({ ...siteDraft, footerAvailability: e.target.value })} placeholder="Available for freelance" className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Top Status Line<input type="text" maxLength={80} value={siteDraft.footerAvailability} onChange={(e) => setSiteDraft({ ...siteDraft, footerAvailability: e.target.value })} placeholder="Available for projects" className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Big Heading<input type="text" maxLength={120} value={siteDraft.footerCtaHeading} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaHeading: e.target.value })} placeholder="LET'S WORK TOGETHER" className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle Line<input type="text" maxLength={260} value={siteDraft.footerCtaSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaSubtitle: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Contact Button Text<input type="text" maxLength={60} value={siteDraft.footerCtaButtonLabel} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaButtonLabel: e.target.value })} placeholder="Contact" className={inputCls} /></label>
@@ -1755,12 +1599,12 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       {siteDraft.stats.map((st, idx) => (
                         <div key={idx} className="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
-                          <input type="text" maxLength={40} value={st.value} placeholder="Value" onChange={(e) => {
+                          <input type="text" maxLength={40} value={st.value} placeholder={idx === 0 ? 'e.g. 500+' : idx === 1 ? 'e.g. 12M+' : 'e.g. 24h'} onChange={(e) => {
                             const next = [...siteDraft.stats];
                             next[idx] = { ...next[idx], value: e.target.value };
                             setSiteDraft({ ...siteDraft, stats: next });
                           }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 font-mono text-sm tabular-nums" />
-                          <input type="text" maxLength={80} value={st.label} placeholder="Label" onChange={(e) => {
+                          <input type="text" maxLength={80} value={st.label} placeholder={idx === 0 ? 'Thumbnails Designed' : idx === 1 ? 'Creator Views' : 'Turnaround Time'} onChange={(e) => {
                             const next = [...siteDraft.stats];
                             next[idx] = { ...next[idx], label: e.target.value };
                             setSiteDraft({ ...siteDraft, stats: next });
@@ -1780,10 +1624,11 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                       </label>
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <label className="block text-xs font-medium text-neutral-700">Nav Link Label<input type="text" maxLength={40} value={siteDraft.navServicesLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navServicesLabel: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.servicesEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, servicesEyebrow: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.servicesHeading} onChange={(e) => setSiteDraft({ ...siteDraft, servicesHeading: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.servicesSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, servicesSubtitle: e.target.value })} className={inputCls} /></label>
-                      <label className="block text-xs font-medium text-neutral-700">Card Action Label<input type="text" maxLength={60} value={siteDraft.serviceCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, serviceCtaLabel: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Card Action Label<input type="text" maxLength={60} value={siteDraft.serviceCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, serviceCtaLabel: e.target.value })} className={inputCls} /></label>
                     </div>
                   </div>
 
@@ -1796,7 +1641,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                         Show on site
                       </label>
                     </div>
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      <label className="block text-xs font-medium text-neutral-700">Nav Link Label<input type="text" maxLength={40} value={siteDraft.navFaqLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navFaqLabel: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.faqEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, faqEyebrow: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.faqHeading} onChange={(e) => setSiteDraft({ ...siteDraft, faqHeading: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.faqSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, faqSubtitle: e.target.value })} className={inputCls} /></label>
@@ -1813,10 +1659,11 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                       </label>
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <label className="block text-xs font-medium text-neutral-700">Nav CTA Label<input type="text" maxLength={60} value={siteDraft.navCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navCtaLabel: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.orderEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, orderEyebrow: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.orderHeading} onChange={(e) => setSiteDraft({ ...siteDraft, orderHeading: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Submit Button<input type="text" maxLength={60} value={siteDraft.orderButtonText} onChange={(e) => setSiteDraft({ ...siteDraft, orderButtonText: e.target.value })} className={inputCls} /></label>
-                      <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle<input type="text" maxLength={300} value={siteDraft.orderSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, orderSubtitle: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Subtitle<input type="text" maxLength={300} value={siteDraft.orderSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, orderSubtitle: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Name Label<input type="text" maxLength={60} value={siteDraft.orderNameLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderNameLabel: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Name Placeholder<input type="text" maxLength={100} value={siteDraft.orderNamePlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderNamePlaceholder: e.target.value })} className={inputCls} /></label>
                       <label className="block text-xs font-medium text-neutral-700">Service Label<input type="text" maxLength={60} value={siteDraft.orderServiceLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderServiceLabel: e.target.value })} className={inputCls} /></label>
@@ -1826,6 +1673,17 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   </div>
                 </div>
               </details>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={savingSite}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-6 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingSite ? 'Saving...' : 'Save All Changes'}
+                </button>
+              </div>
             </form>
           )}
 
@@ -1840,7 +1698,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   </p>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <input type="text" maxLength={120} placeholder="Title (e.g. GTA VI Heist)" value={newWorkTitle} onChange={(e) => setNewWorkTitle(e.target.value)} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="text" maxLength={120} placeholder="Title (e.g. Creator Spotlight)" value={newWorkTitle} onChange={(e) => setNewWorkTitle(e.target.value)} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
                   <select value={newWorkCategory} onChange={(e) => setNewWorkCategory(e.target.value)} className="h-10 rounded-lg border border-neutral-200 bg-white px-3 text-sm">
                     {availableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
                   </select>
@@ -1875,16 +1733,20 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     onChange={(e) => {
                       setNewWorkUrl(e.target.value);
                       if (e.target.value) {
-                        setNewWorkData(null);
+                        setNewWorkFile(null);
                         setNewWorkFileName('');
                       }
                     }}
                     className="h-10 min-w-[240px] flex-1 rounded-lg border border-neutral-200 px-3 text-sm"
                   />
                 </div>
-                <button type="submit" className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                <button
+                  type="submit"
+                  disabled={addingPortfolio}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-60"
+                >
                   <Plus className="h-4 w-4" />
-                  Add to Gallery
+                  {addingPortfolio ? 'Uploading...' : 'Add to Gallery'}
                 </button>
               </form>
 
@@ -1902,11 +1764,28 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   return (
                     <div key={item.id} className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
                       <div className="relative aspect-video w-full overflow-hidden bg-neutral-100">
-                        <img src={item.image_url} alt={item.title || 'Portfolio item'} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                        <CloudImage src={item.image_url} alt={item.title || 'Portfolio item'} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
                       </div>
                       <div className="space-y-2.5 p-4">
                         <input type="text" maxLength={120} value={item.title} onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, title: e.target.value } : p)))} className="h-9 w-full rounded-lg border border-neutral-200 px-3 text-sm" />
-                        <input type="text" maxLength={1000} value={item.image_url} placeholder="Image URL or Google Drive link" onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, image_url: e.target.value } : p)))} className="h-9 w-full rounded-lg border border-neutral-200 px-3 text-xs text-neutral-600" />
+                        <div className="flex items-center gap-2">
+                          <input type="text" maxLength={1000} value={item.image_url} placeholder="Image URL or Google Drive link" onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, image_url: e.target.value } : p)))} className="h-9 min-w-0 flex-1 rounded-lg border border-neutral-200 px-3 text-xs text-neutral-600" />
+                          <label className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-100">
+                            <Upload className="h-3.5 w-3.5" />
+                            {replacingId === item.id ? 'Uploading...' : 'Replace'}
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
+                              className="hidden"
+                              disabled={replacingId === item.id}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) void handleReplacePortfolioImage(item, file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
                         <div className="grid grid-cols-3 gap-2">
                           <select value={item.category} onChange={(e) => setPortfolio((prev) => prev.map((p) => (p.id === item.id ? { ...p, category: e.target.value } : p)))} className="h-9 rounded-lg border border-neutral-200 bg-white px-2 text-xs">
                             {availableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -1945,7 +1824,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   Add, rename, or remove filter tabs shown above your 3-row gallery.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <input type="text" maxLength={40} value={newCategoryName} onChange={(e) => setNewCategoryName(e.target.value)} placeholder="New category (e.g. Esports)" className="h-10 min-w-[200px] flex-1 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="text" maxLength={40} value={newCategoryName} onChange={(e) => setNewCategoryName(e.target.value)} placeholder="New category (e.g. Featured)" className="h-10 min-w-[200px] flex-1 rounded-lg border border-neutral-200 px-3 text-sm" />
                   <button
                     type="button"
                     onClick={() => {
@@ -1992,8 +1871,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   <input type="text" maxLength={80} placeholder="Order dropdown label" value={newService.service_option} onChange={(e) => setNewService({ ...newService, service_option: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
                   <select value={newService.icon} onChange={(e) => setNewService({ ...newService, icon: e.target.value as ServiceItem['icon'] })} className="h-10 rounded-lg border border-neutral-200 bg-white px-3 text-sm">
                     <option value="sparkles">Sparkles Icon</option>
-                    <option value="gamepad">Gamepad Icon</option>
-                    <option value="cube">3D Cube Icon</option>
+                    <option value="gamepad">Design Icon</option>
+                    <option value="cube">Box Icon</option>
                     <option value="layers">Layers Icon</option>
                   </select>
                   <input type="number" placeholder="Sort order" value={newService.sort_order} onChange={(e) => setNewService({ ...newService, sort_order: Number(e.target.value) })} className="h-10 rounded-lg border border-neutral-200 px-3 font-mono text-sm tabular-nums" />
@@ -2015,8 +1894,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                         <input type="text" maxLength={80} value={svc.service_option} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, service_option: e.target.value } : s)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-xs" />
                         <select value={svc.icon} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, icon: e.target.value as ServiceItem['icon'] } : s)))} className="h-9 rounded-lg border border-neutral-200 bg-white px-2.5 text-xs">
                           <option value="sparkles">Sparkles</option>
-                          <option value="gamepad">Gamepad</option>
-                          <option value="cube">Cube</option>
+                          <option value="gamepad">Design</option>
+                          <option value="cube">Box</option>
                           <option value="layers">Layers</option>
                         </select>
                         <input type="number" value={svc.sort_order} onChange={(e) => setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, sort_order: Number(e.target.value) } : s)))} className="h-9 rounded-lg border border-neutral-200 px-3 font-mono text-xs tabular-nums" />
@@ -2082,19 +1961,19 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             </section>
           )}
 
-          {/* TESTIMONIALS TAB */}
+          {/* REVIEWS TAB */}
           {activeTab === 'testimonials' && (
             <section className="space-y-6">
               <form onSubmit={handleAddTestimonial} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
                 <div>
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Testimonial</h2>
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Review</h2>
                   <p className="mt-0.5 text-xs text-neutral-500">
-                    Add or replace client reviews displayed at the bottom of your portfolio.
+                    Add or edit reviews shown at the bottom of your portfolio. Leave name and role blank for nameless reviews.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input type="text" required maxLength={100} value={newTestimonial.client_name} onChange={(e) => setNewTestimonial({ ...newTestimonial, client_name: e.target.value })} placeholder="Client name" className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
-                  <input type="text" maxLength={100} value={newTestimonial.client_role} onChange={(e) => setNewTestimonial({ ...newTestimonial, client_role: e.target.value })} placeholder="Role (e.g. YouTube Creator)" className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="text" maxLength={100} value={newTestimonial.client_name} onChange={(e) => setNewTestimonial({ ...newTestimonial, client_name: e.target.value })} placeholder="Name (optional)" className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="text" maxLength={100} value={newTestimonial.client_role} onChange={(e) => setNewTestimonial({ ...newTestimonial, client_role: e.target.value })} placeholder="Role (optional)" className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
                   <div className="flex gap-2">
                     <select value={newTestimonial.rating} onChange={(e) => setNewTestimonial({ ...newTestimonial, rating: Number(e.target.value) })} className="h-10 flex-1 rounded-lg border border-neutral-200 px-3 text-sm">
                       {[5, 4, 3, 2, 1].map((r) => (
@@ -2104,10 +1983,10 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     <input type="number" value={newTestimonial.sort_order} onChange={(e) => setNewTestimonial({ ...newTestimonial, sort_order: Number(e.target.value) })} className="h-10 w-20 rounded-lg border border-neutral-200 px-2.5 font-mono text-xs tabular-nums" />
                   </div>
                 </div>
-                <textarea required rows={3} maxLength={800} value={newTestimonial.review_text} onChange={(e) => setNewTestimonial({ ...newTestimonial, review_text: e.target.value })} placeholder="Client feedback..." className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                <textarea required rows={3} maxLength={800} value={newTestimonial.review_text} onChange={(e) => setNewTestimonial({ ...newTestimonial, review_text: e.target.value })} placeholder="Review text..." className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
                 <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
                   <Plus className="h-3.5 w-3.5" />
-                  Add Testimonial
+                  Add Review
                 </button>
               </form>
 
@@ -2117,8 +1996,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   return (
                     <div key={item.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_110px_80px]">
-                        <input type="text" maxLength={100} value={item.client_name} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, client_name: e.target.value } : t)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm font-medium" />
-                        <input type="text" maxLength={100} value={item.client_role} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, client_role: e.target.value } : t)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm" />
+                        <input type="text" maxLength={100} value={item.client_name} placeholder="Name (optional)" onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, client_name: e.target.value } : t)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm font-medium" />
+                        <input type="text" maxLength={100} value={item.client_role} placeholder="Role (optional)" onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, client_role: e.target.value } : t)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm" />
                         <select value={item.rating} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, rating: Number(e.target.value) } : t)))} className="h-9 rounded-lg border border-neutral-200 px-2.5 text-xs">
                           {[5, 4, 3, 2, 1].map((r) => (
                             <option key={r} value={r}>{r} Stars</option>
@@ -2147,30 +2026,24 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {/* SECURITY TAB */}
           {activeTab === 'security' && (
             <section className="space-y-5">
-              {envManaged ? (
-                <div className="max-w-md rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Admin Password</h2>
-                  <p className="mt-1.5 text-xs text-neutral-500">
-                    Your admin password is managed by the server environment secret (ADMIN_PASSWORD).
-                  </p>
-                </div>
-              ) : (
-                <form onSubmit={handleChangePassword} className="max-w-md space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Change Admin Password</h2>
-                  <label className="block text-xs font-medium text-neutral-700">
-                    Current Password
-                    <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
-                  </label>
-                  <label className="block text-xs font-medium text-neutral-700">
-                    New Password
-                    <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" className={inputCls} />
-                  </label>
-                  <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
-                    <Save className="h-3.5 w-3.5" />
-                    Update Password
-                  </button>
-                </form>
-              )}
+              <form onSubmit={handleChangePassword} className="max-w-md space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Change Admin Password</h2>
+                <p className="text-xs text-neutral-500">
+                  Your password is stored permanently in the cloud and works across every phone and browser.
+                </p>
+                <label className="block text-xs font-medium text-neutral-700">
+                  Current Password
+                  <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
+                </label>
+                <label className="block text-xs font-medium text-neutral-700">
+                  New Password
+                  <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" className={inputCls} />
+                </label>
+                <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <Save className="h-3.5 w-3.5" />
+                  Update Password
+                </button>
+              </form>
             </section>
           )}
         </main>

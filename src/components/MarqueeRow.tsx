@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
+import CloudImage from './CloudImage';
 import type { PortfolioItem } from '../types';
 
 interface MarqueeRowProps {
@@ -306,7 +307,7 @@ export default function MarqueeRow({
                       </span>
                     </div>
                   ) : (
-                    <img
+                    <CloudImage
                       src={item.image_url}
                       alt={item.title || 'DK GFX thumbnail design'}
                       loading={compact ? 'eager' : 'lazy'}
