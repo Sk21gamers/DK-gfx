@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type ImgHTMLAttributes } from 'react';
-import { getCachedMediaUrl, isMediaRef, resolveMediaUrl } from '../lib/media';
+import type { ImgHTMLAttributes } from 'react';
 
 type CloudImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
   src?: string;
@@ -7,60 +6,7 @@ type CloudImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
 };
 
 export default function CloudImage({ src = '', onError, className, alt = '', ...rest }: CloudImageProps) {
-  const mediaMode = isMediaRef(src);
-  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
-    if (!src) return null;
-    return mediaMode ? getCachedMediaUrl(src) : src;
-  });
-  const [loading, setLoading] = useState<boolean>(() => mediaMode && !getCachedMediaUrl(src));
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
-
-  useEffect(() => {
-    let active = true;
-    if (!src) {
-      setResolvedSrc(null);
-      setLoading(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    if (!isMediaRef(src)) {
-      setResolvedSrc(src);
-      setLoading(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    const cached = getCachedMediaUrl(src);
-    if (cached) {
-      setResolvedSrc(cached);
-      setLoading(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    setLoading(true);
-    resolveMediaUrl(src).then((dataUrl) => {
-      if (!active) return;
-      if (dataUrl) {
-        setResolvedSrc(dataUrl);
-      } else {
-        setResolvedSrc(null);
-        onErrorRef.current?.();
-      }
-      setLoading(false);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [src]);
-
-  if (loading || !resolvedSrc) {
+  if (!src) {
     return (
       <div
         aria-label={alt || undefined}
@@ -71,7 +17,7 @@ export default function CloudImage({ src = '', onError, className, alt = '', ...
 
   return (
     <img
-      src={resolvedSrc}
+      src={src}
       alt={alt}
       className={className}
       onError={onError}

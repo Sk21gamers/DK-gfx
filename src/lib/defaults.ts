@@ -279,8 +279,9 @@ export const DEFAULT_FAQS: FaqItem[] = [
 export function normalizeImageUrl(raw: string): string {
   const url = String(raw || '').trim();
   if (!url) return '';
-  if (url.startsWith('/uploads/') || url.startsWith('/assets/')) return url.slice(0, 1000);
-  if (/^media:\/\/[a-zA-Z0-9_-]{1,128}$/.test(url)) return url;
+  if (url.startsWith('/api/media/') || url.startsWith('/uploads/') || url.startsWith('/assets/')) {
+    return url.slice(0, 1000);
+  }
 
   const driveFileMatch =
     /drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/i.exec(url) ||

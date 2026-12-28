@@ -1,55 +1,31 @@
 import {
-  browserLocalPersistence,
-  createUserWithEmailAndPassword,
-  EmailAuthProvider,
-  GoogleAuthProvider,
-  reauthenticateWithCredential,
-  setPersistence,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updatePassword,
-} from 'firebase/auth';
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocFromServer,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import {
-  ADMIN_AUTH_KEY,
-  ADMIN_OWNER_EMAIL,
-  auth,
-  db,
-  handleFirestoreError,
-  OperationType,
-  testConnection,
-} from './firebase';
-import {
   DEFAULT_FAQS,
   DEFAULT_PORTFOLIO_ITEMS,
   DEFAULT_SERVICES,
   DEFAULT_SITE_CONFIG,
   DEFAULT_TESTIMONIALS,
-  generateOrderCode,
   mergeSiteConfig,
   sanitizeSiteConfigForWrite,
 } from './defaults';
-import { deleteMediaAssetIfManaged } from './media';
 import type { FaqItem, OrderItem, PortfolioItem, ServiceItem, SiteConfig, TestimonialItem } from '../types';
+
+const ADMIN_TOKEN_KEY = 'dkgfx_admin_token';
+
+export interface GitHubSyncStatus {
+  enabled: boolean;
+  repo: string;
+  branch: string;
+  path: string;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+}
+
+export interface AdminSessionStatus {
+  authenticated: boolean;
+  setupRequired: boolean;
+  envManaged: boolean;
+  githubSync?: GitHubSyncStatus;
+}
 
 export interface PublicPortfolioSnapshot {
   siteConfig: SiteConfig;
@@ -61,11 +37,65 @@ export interface PublicPortfolioSnapshot {
 
 export interface AdminDashboardSnapshot extends PublicPortfolioSnapshot {
   orders: OrderItem[];
+  githubSync?: GitHubSyncStatus;
 }
 
-function mapPortfolioDoc(id: string, raw: Record<string, unknown>): PortfolioItem {
+function getStoredToken(): string {
+  try {
+    return window.localStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveStoredToken(token: string | undefined): void {
+  if (!token) return;
+  try {
+    window.localStorage.setItem(ADMIN_TOKEN_KEY, token);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearStoredToken(): void {
+  try {
+    window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+async function apiJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(url, {
+    credentials: 'include',
+    cache: 'no-store',
+    ...options,
+    headers,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    if (res.status === 401 && url.startsWith('/api/admin/') && !url.endsWith('/login') && !url.endsWith('/session')) {
+      clearStoredToken();
+    }
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function mapPortfolioItem(raw: Record<string, unknown>): PortfolioItem {
   return {
-    id,
+    id: String(raw.id ?? ''),
     title: String(raw.title ?? ''),
     category: String(raw.category ?? 'Selected'),
     row_group: [1, 2, 3].includes(Number(raw.row_group)) ? Number(raw.row_group) : 1,
@@ -74,9 +104,9 @@ function mapPortfolioDoc(id: string, raw: Record<string, unknown>): PortfolioIte
   };
 }
 
-function mapTestimonialDoc(id: string, raw: Record<string, unknown>): TestimonialItem {
+function mapTestimonialItem(raw: Record<string, unknown>): TestimonialItem {
   return {
-    id,
+    id: String(raw.id ?? ''),
     client_name: String(raw.client_name ?? ''),
     client_role: String(raw.client_role ?? ''),
     rating: Math.min(5, Math.max(1, Number(raw.rating || 5))),
@@ -87,10 +117,10 @@ function mapTestimonialDoc(id: string, raw: Record<string, unknown>): Testimonia
   };
 }
 
-function mapServiceDoc(id: string, raw: Record<string, unknown>): ServiceItem {
+function mapServiceItem(raw: Record<string, unknown>): ServiceItem {
   const icon = String(raw.icon ?? 'sparkles');
   return {
-    id,
+    id: String(raw.id ?? ''),
     title: String(raw.title ?? ''),
     description: String(raw.description ?? ''),
     icon: ['gamepad', 'cube', 'layers', 'sparkles'].includes(icon)
@@ -101,19 +131,19 @@ function mapServiceDoc(id: string, raw: Record<string, unknown>): ServiceItem {
   };
 }
 
-function mapFaqDoc(id: string, raw: Record<string, unknown>): FaqItem {
+function mapFaqItem(raw: Record<string, unknown>): FaqItem {
   return {
-    id,
+    id: String(raw.id ?? ''),
     question: String(raw.question ?? ''),
     answer: String(raw.answer ?? ''),
     sort_order: Number.isFinite(Number(raw.sort_order)) ? Number(raw.sort_order) : 0,
   };
 }
 
-function mapOrderDoc(id: string, raw: Record<string, unknown>): OrderItem {
+function mapOrderItem(raw: Record<string, unknown>): OrderItem {
   const status = String(raw.status ?? 'new');
   return {
-    id,
+    id: String(raw.id ?? ''),
     order_code: String(raw.order_code ?? ''),
     full_name: String(raw.full_name ?? ''),
     contact: String(raw.contact ?? ''),
@@ -121,235 +151,59 @@ function mapOrderDoc(id: string, raw: Record<string, unknown>): OrderItem {
     status: (['new', 'in_progress', 'completed', 'archived'].includes(status)
       ? status
       : 'new') as OrderItem['status'],
-    createdAt: (raw.createdAt as OrderItem['createdAt']) ?? null,
-    updatedAt: (raw.updatedAt as OrderItem['updatedAt']) ?? null,
+    createdAt: (raw.createdAt ?? raw.created_at ?? null) as OrderItem['createdAt'],
+    updatedAt: (raw.updatedAt ?? null) as OrderItem['updatedAt'],
   };
 }
 
-export function getFirebaseAuthErrorCode(err: unknown): string {
-  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code: unknown }).code === 'string') {
-    return (err as { code: string }).code;
-  }
-  const msg = err instanceof Error ? err.message : String(err || '');
-  const match = /(auth\/[a-z0-9\-]+)/i.exec(msg);
-  return match ? match[1].toLowerCase() : '';
+// ---------- Admin Authentication ----------
+
+export async function getAdminSessionStatus(): Promise<AdminSessionStatus> {
+  return apiJson<AdminSessionStatus>('/api/admin/session');
 }
 
-/**
- * Checks Firestore directly from server (never cached) whether the permanent
- * owner password lock has already been created. Throws on network failure so
- * the UI NEVER falsely falls back to "Set Admin Password".
- */
-export async function checkAdminLockStatus(): Promise<{ exists: boolean; ownerUid: string | null }> {
-  await testConnection();
-  const snap = await getDocFromServer(doc(db, 'adminLock', 'owner'));
-  if (!snap.exists()) {
-    return { exists: false, ownerUid: null };
-  }
-  const ownerUid = String(snap.data()?.ownerUid || '') || null;
-  return { exists: true, ownerUid };
-}
-
-export async function isUidAuthorizedAdmin(
-  uid: string,
-  email?: string | null,
-  emailVerified?: boolean
-): Promise<boolean> {
-  if (email && emailVerified && email.toLowerCase() === ADMIN_OWNER_EMAIL.toLowerCase()) {
-    return true;
-  }
-  try {
-    const lockSnap = await getDocFromServer(doc(db, 'adminLock', 'owner'));
-    if (lockSnap.exists() && String(lockSnap.data()?.ownerUid || '') === uid) {
-      return true;
-    }
-    const adminSnap = await getDoc(doc(db, 'admins', uid));
-    return adminSnap.exists();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'adminLock/owner');
-  }
-}
-
-async function seedFirestoreOnceIfEmpty(): Promise<void> {
-  const configRef = doc(db, 'siteConfig', 'main');
-  const existingConfig = await getDocFromServer(configRef);
-  if (existingConfig.exists()) return;
-
-  const batch = writeBatch(db);
-  batch.set(configRef, {
-    ...sanitizeSiteConfigForWrite(DEFAULT_SITE_CONFIG),
-    updatedAt: serverTimestamp(),
+export async function setupAdminPasswordOnce(password: string): Promise<void> {
+  const res = await apiJson<{ ok: boolean; token?: string }>('/api/admin/setup', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
   });
-
-  // Check if portfolio is already seeded before inserting defaults
-  const existingPortfolio = await getDocs(
-    query(collection(db, 'portfolio'), where('sort_order', '>=', -1000), limit(1))
-  );
-  if (existingPortfolio.empty) {
-    for (const item of DEFAULT_PORTFOLIO_ITEMS) {
-      batch.set(doc(db, 'portfolio', item.id), {
-        title: item.title.slice(0, 120),
-        category: item.category.slice(0, 40),
-        row_group: item.row_group,
-        image_url: item.image_url,
-        sort_order: item.sort_order,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  const existingTestimonials = await getDocs(
-    query(collection(db, 'testimonials'), where('sort_order', '>=', -1000), limit(1))
-  );
-  if (existingTestimonials.empty) {
-    for (const item of DEFAULT_TESTIMONIALS) {
-      batch.set(doc(db, 'testimonials', item.id), {
-        client_name: item.client_name.slice(0, 100),
-        client_role: item.client_role.slice(0, 100),
-        rating: item.rating,
-        review_text: item.review_text.slice(0, 800),
-        avatar_url: item.avatar_url || '',
-        is_sample: item.is_sample === 1 ? 1 : 0,
-        sort_order: item.sort_order,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  const existingServices = await getDocs(
-    query(collection(db, 'services'), where('sort_order', '>=', -1000), limit(1))
-  );
-  if (existingServices.empty) {
-    for (const svc of DEFAULT_SERVICES) {
-      batch.set(doc(db, 'services', svc.id), {
-        title: svc.title.slice(0, 120),
-        description: svc.description.slice(0, 500),
-        icon: svc.icon,
-        service_option: svc.service_option.slice(0, 80),
-        sort_order: svc.sort_order,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  const existingFaqs = await getDocs(
-    query(collection(db, 'faqs'), where('sort_order', '>=', -1000), limit(1))
-  );
-  if (existingFaqs.empty) {
-    for (const faq of DEFAULT_FAQS) {
-      batch.set(doc(db, 'faqs', faq.id), {
-        question: faq.question.slice(0, 240),
-        answer: faq.answer.slice(0, 1000),
-        sort_order: faq.sort_order,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'siteConfig/main');
-  }
-}
-
-/**
- * One-time permanent admin setup. Creates the Firebase Auth user with the
- * opaque internal key + owner password, atomically locks adminLock/owner
- * (immutable), and seeds Firestore once.
- */
-export async function claimAdminOwnerOnce(password: string): Promise<void> {
-  await setPersistence(auth, browserLocalPersistence);
-  let uid = '';
-
-  try {
-    const cred = await createUserWithEmailAndPassword(auth, ADMIN_AUTH_KEY, password);
-    uid = cred.user.uid;
-  } catch (err) {
-    if (getFirebaseAuthErrorCode(err) === 'auth/email-already-in-use') {
-      // Recover cleanly if account was created earlier before lock doc committed
-      const cred = await signInWithEmailAndPassword(auth, ADMIN_AUTH_KEY, password);
-      uid = cred.user.uid;
-    } else {
-      throw err;
-    }
-  }
-
-  const lockRef = doc(db, 'adminLock', 'owner');
-  const lockSnap = await getDocFromServer(lockRef);
-  if (!lockSnap.exists()) {
-    try {
-      await setDoc(lockRef, {
-        ownerUid: uid,
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'adminLock/owner');
-    }
-  } else if (String(lockSnap.data()?.ownerUid || '') !== uid) {
-    await signOut(auth);
-    throw new Error('Admin password is already locked by another session.');
-  }
-
-  await seedFirestoreOnceIfEmpty();
-}
-
-export async function signInWithGoogleAdmin(): Promise<void> {
-  await testConnection();
-  await setPersistence(auth, browserLocalPersistence);
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  const allowed = await isUidAuthorizedAdmin(
-    cred.user.uid,
-    cred.user.email,
-    cred.user.emailVerified
-  );
-  if (!allowed) {
-    await signOut(auth);
-    throw new Error(
-      `Access denied for ${cred.user.email || 'this account'}. Please sign in with ${ADMIN_OWNER_EMAIL}.`
-    );
-  }
-  await seedFirestoreOnceIfEmpty();
+  saveStoredToken(res.token);
 }
 
 export async function signInAdmin(password: string): Promise<void> {
-  await setPersistence(auth, browserLocalPersistence);
-  const cred = await signInWithEmailAndPassword(auth, ADMIN_AUTH_KEY, password);
-  const allowed = await isUidAuthorizedAdmin(
-    cred.user.uid,
-    cred.user.email,
-    cred.user.emailVerified
-  );
-  if (!allowed) {
-    await signOut(auth);
-    throw new Error('This account does not have admin access.');
-  }
-  await seedFirestoreOnceIfEmpty();
+  const res = await apiJson<{ ok: boolean; token?: string }>('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+  saveStoredToken(res.token);
 }
 
 export async function signOutAdmin(): Promise<void> {
-  await signOut(auth);
+  try {
+    await apiJson<{ ok: boolean }>('/api/admin/logout', { method: 'POST' });
+  } finally {
+    clearStoredToken();
+  }
 }
 
 export async function changeAdminPassword(currentPassword: string, newPassword: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Not signed in.');
-  const credential = EmailAuthProvider.credential(ADMIN_AUTH_KEY, currentPassword);
-  await reauthenticateWithCredential(user, credential);
-  await updatePassword(user, newPassword);
+  await apiJson<{ ok: boolean }>('/api/admin/password', {
+    method: 'PUT',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
 }
 
-/**
- * Live public subscription for PortfolioClient.
- * Falls back smoothly to DEFAULT_* only before first-time admin setup/seed.
- * Once siteConfig/main exists in Firestore, public site mirrors exact cloud lists (even if emptied).
- */
+// ---------- Live Public Subscription ----------
+
+interface ApiPortfolioPayload {
+  siteConfig?: Partial<SiteConfig>;
+  categories?: string[];
+  portfolio?: Record<string, unknown>[];
+  testimonials?: Record<string, unknown>[];
+  services?: Record<string, unknown>[];
+  faqs?: Record<string, unknown>[];
+}
+
 export function subscribePublicPortfolio(callbacks: {
   onConfig: (config: SiteConfig) => void;
   onPortfolio: (items: PortfolioItem[]) => void;
@@ -358,474 +212,300 @@ export function subscribePublicPortfolio(callbacks: {
   onFaqs: (items: FaqItem[]) => void;
   onReady: () => void;
 }): () => void {
-  void testConnection();
-  const unsubs: Unsubscribe[] = [];
-  let seenConfig = false;
-  let seenPortfolio = false;
-  let seenTestimonials = false;
-  let seenServices = false;
-  let seenFaqs = false;
+  let active = true;
   let readyFired = false;
 
-  let hasCloudConfig = false;
-  let latestPortfolio: PortfolioItem[] | null = null;
-  let latestTestimonials: TestimonialItem[] | null = null;
-  let latestServices: ServiceItem[] | null = null;
-  let latestFaqs: FaqItem[] | null = null;
-
-  const checkReady = () => {
-    if (!readyFired && seenConfig && seenPortfolio && seenTestimonials && seenServices && seenFaqs) {
-      readyFired = true;
-      callbacks.onReady();
-    }
-  };
-
-  const emitCollections = () => {
-    if (latestPortfolio !== null) {
+  const fetchLatest = async () => {
+    try {
+      const payload = await apiJson<ApiPortfolioPayload>('/api/portfolio-data');
+      if (!active) return;
+      const merged = mergeSiteConfig({
+        ...(payload.siteConfig || DEFAULT_SITE_CONFIG),
+        categories: payload.categories?.length
+          ? payload.categories
+          : payload.siteConfig?.categories || DEFAULT_SITE_CONFIG.categories,
+      });
+      callbacks.onConfig(merged);
       callbacks.onPortfolio(
-        latestPortfolio.length > 0 || hasCloudConfig ? latestPortfolio : DEFAULT_PORTFOLIO_ITEMS
+        Array.isArray(payload.portfolio) ? payload.portfolio.map(mapPortfolioItem) : DEFAULT_PORTFOLIO_ITEMS
       );
-    }
-    if (latestTestimonials !== null) {
       callbacks.onTestimonials(
-        latestTestimonials.length > 0 || hasCloudConfig ? latestTestimonials : DEFAULT_TESTIMONIALS
+        Array.isArray(payload.testimonials)
+          ? payload.testimonials.map(mapTestimonialItem)
+          : DEFAULT_TESTIMONIALS
       );
-    }
-    if (latestServices !== null) {
       callbacks.onServices(
-        latestServices.length > 0 || hasCloudConfig ? latestServices : DEFAULT_SERVICES
+        Array.isArray(payload.services) ? payload.services.map(mapServiceItem) : DEFAULT_SERVICES
       );
-    }
-    if (latestFaqs !== null) {
-      callbacks.onFaqs(latestFaqs.length > 0 || hasCloudConfig ? latestFaqs : DEFAULT_FAQS);
+      callbacks.onFaqs(
+        Array.isArray(payload.faqs) ? payload.faqs.map(mapFaqItem) : DEFAULT_FAQS
+      );
+    } catch (err) {
+      console.error('Failed to load portfolio data:', err);
+    } finally {
+      if (active && !readyFired) {
+        readyFired = true;
+        callbacks.onReady();
+      }
     }
   };
 
-  unsubs.push(
-    onSnapshot(
-      doc(db, 'siteConfig', 'main'),
-      (snap) => {
-        hasCloudConfig = snap.exists();
-        if (snap.exists()) {
-          callbacks.onConfig(mergeSiteConfig(snap.data() as Partial<SiteConfig>));
-        } else {
-          callbacks.onConfig(DEFAULT_SITE_CONFIG);
-        }
-        emitCollections();
-        if (!seenConfig) {
-          seenConfig = true;
-          checkReady();
-        }
-      },
-      (err) => {
-        console.error('siteConfig listener error:', err);
-        if (!seenConfig) {
-          seenConfig = true;
-          checkReady();
-        }
-      }
-    )
-  );
+  void fetchLatest();
 
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'portfolio'),
-        where('sort_order', '>=', -1000),
-        orderBy('sort_order', 'asc'),
-        limit(120)
-      ),
-      (snap) => {
-        latestPortfolio = snap.docs.map((d) =>
-          mapPortfolioDoc(d.id, d.data() as Record<string, unknown>)
-        );
-        callbacks.onPortfolio(
-          latestPortfolio.length > 0 || hasCloudConfig ? latestPortfolio : DEFAULT_PORTFOLIO_ITEMS
-        );
-        if (!seenPortfolio) {
-          seenPortfolio = true;
-          checkReady();
-        }
-      },
-      (err) => {
-        console.error('portfolio listener error:', err);
-        if (!seenPortfolio) {
-          seenPortfolio = true;
-          checkReady();
-        }
-      }
-    )
-  );
+  let eventSource: EventSource | null = null;
+  if (typeof EventSource !== 'undefined') {
+    try {
+      eventSource = new EventSource('/api/portfolio-events');
+      eventSource.addEventListener('update', () => {
+        void fetchLatest();
+      });
+    } catch {
+      // Fall back smoothly to focus + periodic polling
+    }
+  }
 
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'testimonials'),
-        where('sort_order', '>=', -1000),
-        orderBy('sort_order', 'asc'),
-        limit(60)
-      ),
-      (snap) => {
-        latestTestimonials = snap.docs.map((d) =>
-          mapTestimonialDoc(d.id, d.data() as Record<string, unknown>)
-        );
-        callbacks.onTestimonials(
-          latestTestimonials.length > 0 || hasCloudConfig
-            ? latestTestimonials
-            : DEFAULT_TESTIMONIALS
-        );
-        if (!seenTestimonials) {
-          seenTestimonials = true;
-          checkReady();
-        }
-      },
-      (err) => {
-        console.error('testimonials listener error:', err);
-        if (!seenTestimonials) {
-          seenTestimonials = true;
-          checkReady();
-        }
-      }
-    )
-  );
+  let broadcast: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      broadcast = new BroadcastChannel('dkgfx-portfolio-sync');
+      broadcast.onmessage = () => {
+        void fetchLatest();
+      };
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
 
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'services'),
-        where('sort_order', '>=', -1000),
-        orderBy('sort_order', 'asc'),
-        limit(50)
-      ),
-      (snap) => {
-        latestServices = snap.docs.map((d) =>
-          mapServiceDoc(d.id, d.data() as Record<string, unknown>)
-        );
-        callbacks.onServices(
-          latestServices.length > 0 || hasCloudConfig ? latestServices : DEFAULT_SERVICES
-        );
-        if (!seenServices) {
-          seenServices = true;
-          checkReady();
-        }
-      },
-      (err) => {
-        console.error('services listener error:', err);
-        if (!seenServices) {
-          seenServices = true;
-          checkReady();
-        }
-      }
-    )
-  );
+  const onFocus = () => {
+    if (document.visibilityState === 'visible') {
+      void fetchLatest();
+    }
+  };
+  window.addEventListener('focus', onFocus);
+  document.addEventListener('visibilitychange', onFocus);
 
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'faqs'),
-        where('sort_order', '>=', -1000),
-        orderBy('sort_order', 'asc'),
-        limit(100)
-      ),
-      (snap) => {
-        latestFaqs = snap.docs.map((d) => mapFaqDoc(d.id, d.data() as Record<string, unknown>));
-        callbacks.onFaqs(latestFaqs.length > 0 || hasCloudConfig ? latestFaqs : DEFAULT_FAQS);
-        if (!seenFaqs) {
-          seenFaqs = true;
-          checkReady();
-        }
-      },
-      (err) => {
-        console.error('faqs listener error:', err);
-        if (!seenFaqs) {
-          seenFaqs = true;
-          checkReady();
-        }
-      }
-    )
-  );
+  const backupPoll = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void fetchLatest();
+    }
+  }, 20000);
 
   return () => {
-    for (const u of unsubs) u();
+    active = false;
+    eventSource?.close();
+    broadcast?.close();
+    window.removeEventListener('focus', onFocus);
+    document.removeEventListener('visibilitychange', onFocus);
+    window.clearInterval(backupPoll);
   };
 }
 
-export async function loadAdminDashboardData(): Promise<AdminDashboardSnapshot> {
-  try {
-    const [configSnap, portfolioSnap, testimonialsSnap, servicesSnap, faqsSnap, ordersSnap] =
-      await Promise.all([
-        getDoc(doc(db, 'siteConfig', 'main')),
-        getDocs(
-          query(
-            collection(db, 'portfolio'),
-            where('sort_order', '>=', -1000),
-            orderBy('sort_order', 'asc'),
-            limit(200)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, 'testimonials'),
-            where('sort_order', '>=', -1000),
-            orderBy('sort_order', 'asc'),
-            limit(100)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, 'services'),
-            where('sort_order', '>=', -1000),
-            orderBy('sort_order', 'asc'),
-            limit(50)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, 'faqs'),
-            where('sort_order', '>=', -1000),
-            orderBy('sort_order', 'asc'),
-            limit(100)
-          )
-        ),
-        getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(200))),
-      ]);
+// ---------- Admin CMS Operations ----------
 
-    return {
-      siteConfig: configSnap.exists()
-        ? mergeSiteConfig(configSnap.data() as Partial<SiteConfig>)
-        : DEFAULT_SITE_CONFIG,
-      portfolio: portfolioSnap.docs.map((d) => mapPortfolioDoc(d.id, d.data() as Record<string, unknown>)),
-      testimonials: testimonialsSnap.docs.map((d) =>
-        mapTestimonialDoc(d.id, d.data() as Record<string, unknown>)
-      ),
-      services: servicesSnap.docs.map((d) => mapServiceDoc(d.id, d.data() as Record<string, unknown>)),
-      faqs: faqsSnap.docs.map((d) => mapFaqDoc(d.id, d.data() as Record<string, unknown>)),
-      orders: ordersSnap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>)),
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'admin-dashboard');
-  }
+export async function loadAdminDashboardData(): Promise<AdminDashboardSnapshot> {
+  const payload = await apiJson<{
+    siteConfig?: Partial<SiteConfig>;
+    categories?: string[];
+    portfolio?: Record<string, unknown>[];
+    testimonials?: Record<string, unknown>[];
+    services?: Record<string, unknown>[];
+    faqs?: Record<string, unknown>[];
+    orders?: Record<string, unknown>[];
+    githubSync?: GitHubSyncStatus;
+  }>('/api/admin/dashboard');
+
+  return {
+    siteConfig: mergeSiteConfig({
+      ...(payload.siteConfig || DEFAULT_SITE_CONFIG),
+      categories: payload.categories?.length
+        ? payload.categories
+        : payload.siteConfig?.categories || DEFAULT_SITE_CONFIG.categories,
+    }),
+    portfolio: (payload.portfolio || []).map(mapPortfolioItem),
+    testimonials: (payload.testimonials || []).map(mapTestimonialItem),
+    services: (payload.services || []).map(mapServiceItem),
+    faqs: (payload.faqs || []).map(mapFaqItem),
+    orders: (payload.orders || []).map(mapOrderItem),
+    githubSync: payload.githubSync,
+  };
 }
 
 export async function saveSiteConfigCloud(nextConfig: SiteConfig): Promise<SiteConfig> {
   const payload = sanitizeSiteConfigForWrite(nextConfig);
-  try {
-    await setDoc(doc(db, 'siteConfig', 'main'), {
-      ...payload,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'siteConfig/main');
-  }
-  return mergeSiteConfig(payload);
+  const res = await apiJson<{ ok: boolean; siteConfig: Partial<SiteConfig> }>('/api/admin/site-config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return mergeSiteConfig(res.siteConfig || payload);
 }
 
 export async function saveCategoriesCloud(current: SiteConfig, categories: string[]): Promise<SiteConfig> {
-  return saveSiteConfigCloud({ ...current, categories });
+  const res = await apiJson<{ ok: boolean; categories: string[] }>('/api/admin/categories', {
+    method: 'PUT',
+    body: JSON.stringify({ categories }),
+  });
+  return mergeSiteConfig({ ...current, categories: res.categories || categories });
 }
 
 export async function addPortfolioCloud(input: Omit<PortfolioItem, 'id'>): Promise<PortfolioItem> {
-  const payload = {
-    title: input.title.trim().slice(0, 120),
-    category: (input.category.trim() || 'Selected').slice(0, 40),
-    row_group: [1, 2, 3].includes(Number(input.row_group)) ? Number(input.row_group) : 1,
-    image_url: input.image_url.trim().slice(0, 1000),
-    sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0)),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  try {
-    const ref = await addDoc(collection(db, 'portfolio'), payload);
-    return {
-      id: ref.id,
-      title: payload.title,
-      category: payload.category,
-      row_group: payload.row_group,
-      image_url: payload.image_url,
-      sort_order: payload.sort_order,
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'portfolio');
-  }
+  const res = await apiJson<{ ok: boolean; item: Record<string, unknown> }>('/api/admin/portfolio', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: input.title.trim().slice(0, 120),
+      category: (input.category.trim() || 'Selected').slice(0, 40),
+      row_group: [1, 2, 3].includes(Number(input.row_group)) ? Number(input.row_group) : 1,
+      image_url: input.image_url.trim().slice(0, 1000),
+      sort_order: Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0,
+    }),
+  });
+  return mapPortfolioItem(res.item);
 }
 
-export async function updatePortfolioCloud(item: PortfolioItem, previousImageUrl?: string): Promise<void> {
-  const path = `portfolio/${item.id}`;
-  try {
-    await updateDoc(doc(db, 'portfolio', item.id), {
-      title: item.title.trim().slice(0, 120),
-      category: (item.category.trim() || 'Selected').slice(0, 40),
-      row_group: [1, 2, 3].includes(Number(item.row_group)) ? Number(item.row_group) : 1,
-      image_url: item.image_url.trim().slice(0, 1000),
-      sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : 0)),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
-  if (previousImageUrl && previousImageUrl !== item.image_url) {
-    await deleteMediaAssetIfManaged(previousImageUrl);
-  }
+export async function updatePortfolioCloud(item: PortfolioItem): Promise<PortfolioItem> {
+  const res = await apiJson<{ ok: boolean; item: Record<string, unknown> }>(
+    `/api/admin/portfolio/${encodeURIComponent(item.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        title: item.title.trim().slice(0, 120),
+        category: (item.category.trim() || 'Selected').slice(0, 40),
+        row_group: [1, 2, 3].includes(Number(item.row_group)) ? Number(item.row_group) : 1,
+        image_url: item.image_url.trim().slice(0, 1000),
+        sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : 0,
+      }),
+    }
+  );
+  return mapPortfolioItem(res.item);
 }
 
 export async function deletePortfolioCloud(item: PortfolioItem): Promise<void> {
-  const path = `portfolio/${item.id}`;
-  try {
-    await deleteDoc(doc(db, 'portfolio', item.id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
-  await deleteMediaAssetIfManaged(item.image_url);
+  await apiJson<{ ok: boolean }>(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function addTestimonialCloud(input: Omit<TestimonialItem, 'id'>): Promise<TestimonialItem> {
-  const payload = {
-    client_name: input.client_name.trim().slice(0, 100),
-    client_role: input.client_role.trim().slice(0, 100),
-    rating: Math.min(5, Math.max(1, Number(input.rating || 5))),
-    review_text: input.review_text.trim().slice(0, 800),
-    avatar_url: (input.avatar_url || '').trim().slice(0, 1000),
-    is_sample: input.is_sample === 1 ? 1 : 0,
-    sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0)),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  try {
-    const ref = await addDoc(collection(db, 'testimonials'), payload);
-    return { id: ref.id, ...payload };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'testimonials');
-  }
+  const res = await apiJson<{ ok: boolean; testimonial: Record<string, unknown> }>('/api/admin/testimonials', {
+    method: 'POST',
+    body: JSON.stringify({
+      client_name: input.client_name.trim().slice(0, 100),
+      client_role: input.client_role.trim().slice(0, 100),
+      rating: Math.min(5, Math.max(1, Number(input.rating || 5))),
+      review_text: input.review_text.trim().slice(0, 800),
+      avatar_url: (input.avatar_url || '').trim().slice(0, 1000),
+      is_sample: input.is_sample === 1 ? 1 : 0,
+      sort_order: Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0,
+    }),
+  });
+  return mapTestimonialItem(res.testimonial);
 }
 
-export async function updateTestimonialCloud(item: TestimonialItem): Promise<void> {
-  const path = `testimonials/${item.id}`;
-  try {
-    await updateDoc(doc(db, 'testimonials', item.id), {
-      client_name: item.client_name.trim().slice(0, 100),
-      client_role: item.client_role.trim().slice(0, 100),
-      rating: Math.min(5, Math.max(1, Number(item.rating || 5))),
-      review_text: item.review_text.trim().slice(0, 800),
-      avatar_url: (item.avatar_url || '').trim().slice(0, 1000),
-      is_sample: item.is_sample === 1 ? 1 : 0,
-      sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : 0)),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+export async function updateTestimonialCloud(item: TestimonialItem): Promise<TestimonialItem> {
+  const res = await apiJson<{ ok: boolean; testimonial: Record<string, unknown> }>(
+    `/api/admin/testimonials/${encodeURIComponent(item.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        client_name: item.client_name.trim().slice(0, 100),
+        client_role: item.client_role.trim().slice(0, 100),
+        rating: Math.min(5, Math.max(1, Number(item.rating || 5))),
+        review_text: item.review_text.trim().slice(0, 800),
+        avatar_url: (item.avatar_url || '').trim().slice(0, 1000),
+        is_sample: item.is_sample === 1 ? 1 : 0,
+        sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : 0,
+      }),
+    }
+  );
+  return mapTestimonialItem(res.testimonial);
 }
 
 export async function deleteTestimonialCloud(id: string): Promise<void> {
-  const path = `testimonials/${id}`;
-  try {
-    await deleteDoc(doc(db, 'testimonials', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiJson<{ ok: boolean }>(`/api/admin/testimonials/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function addServiceCloud(input: Omit<ServiceItem, 'id'>): Promise<ServiceItem> {
-  const payload = {
-    title: input.title.trim().slice(0, 120),
-    description: input.description.trim().slice(0, 500),
-    icon: input.icon,
-    service_option: (input.service_option || input.title).trim().slice(0, 80),
-    sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0)),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  try {
-    const ref = await addDoc(collection(db, 'services'), payload);
-    return { id: ref.id, ...payload };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'services');
-  }
+  const res = await apiJson<{ ok: boolean; service: Record<string, unknown> }>('/api/admin/services', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: input.title.trim().slice(0, 120),
+      description: input.description.trim().slice(0, 500),
+      icon: input.icon,
+      service_option: (input.service_option || input.title).trim().slice(0, 80),
+      sort_order: Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0,
+    }),
+  });
+  return mapServiceItem(res.service);
 }
 
-export async function updateServiceCloud(svc: ServiceItem): Promise<void> {
-  const path = `services/${svc.id}`;
-  try {
-    await updateDoc(doc(db, 'services', svc.id), {
-      title: svc.title.trim().slice(0, 120),
-      description: svc.description.trim().slice(0, 500),
-      icon: svc.icon,
-      service_option: (svc.service_option || svc.title).trim().slice(0, 80),
-      sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(svc.sort_order)) ? Number(svc.sort_order) : 0)),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+export async function updateServiceCloud(svc: ServiceItem): Promise<ServiceItem> {
+  const res = await apiJson<{ ok: boolean; service: Record<string, unknown> }>(
+    `/api/admin/services/${encodeURIComponent(svc.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        title: svc.title.trim().slice(0, 120),
+        description: svc.description.trim().slice(0, 500),
+        icon: svc.icon,
+        service_option: (svc.service_option || svc.title).trim().slice(0, 80),
+        sort_order: Number.isFinite(Number(svc.sort_order)) ? Number(svc.sort_order) : 0,
+      }),
+    }
+  );
+  return mapServiceItem(res.service);
 }
 
 export async function deleteServiceCloud(id: string): Promise<void> {
-  const path = `services/${id}`;
-  try {
-    await deleteDoc(doc(db, 'services', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiJson<{ ok: boolean }>(`/api/admin/services/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function addFaqCloud(input: Omit<FaqItem, 'id'>): Promise<FaqItem> {
-  const payload = {
-    question: input.question.trim().slice(0, 240),
-    answer: input.answer.trim().slice(0, 1000),
-    sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0)),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  try {
-    const ref = await addDoc(collection(db, 'faqs'), payload);
-    return { id: ref.id, ...payload };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'faqs');
-  }
+  const res = await apiJson<{ ok: boolean; faq: Record<string, unknown> }>('/api/admin/faqs', {
+    method: 'POST',
+    body: JSON.stringify({
+      question: input.question.trim().slice(0, 240),
+      answer: input.answer.trim().slice(0, 1000),
+      sort_order: Number.isFinite(Number(input.sort_order)) ? Number(input.sort_order) : 0,
+    }),
+  });
+  return mapFaqItem(res.faq);
 }
 
-export async function updateFaqCloud(faq: FaqItem): Promise<void> {
-  const path = `faqs/${faq.id}`;
-  try {
-    await updateDoc(doc(db, 'faqs', faq.id), {
-      question: faq.question.trim().slice(0, 240),
-      answer: faq.answer.trim().slice(0, 1000),
-      sort_order: Math.max(-1000, Math.min(10000, Number.isFinite(Number(faq.sort_order)) ? Number(faq.sort_order) : 0)),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+export async function updateFaqCloud(faq: FaqItem): Promise<FaqItem> {
+  const res = await apiJson<{ ok: boolean; faq: Record<string, unknown> }>(
+    `/api/admin/faqs/${encodeURIComponent(faq.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        question: faq.question.trim().slice(0, 240),
+        answer: faq.answer.trim().slice(0, 1000),
+        sort_order: Number.isFinite(Number(faq.sort_order)) ? Number(faq.sort_order) : 0,
+      }),
+    }
+  );
+  return mapFaqItem(res.faq);
 }
 
 export async function deleteFaqCloud(id: string): Promise<void> {
-  const path = `faqs/${id}`;
-  try {
-    await deleteDoc(doc(db, 'faqs', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiJson<{ ok: boolean }>(`/api/admin/faqs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function updateOrderStatusCloud(id: string, status: OrderItem['status']): Promise<void> {
-  const path = `orders/${id}`;
-  try {
-    await updateDoc(doc(db, 'orders', id), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiJson<{ ok: boolean }>(`/api/admin/orders/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ status }),
+  });
 }
 
 export async function deleteOrderCloud(id: string): Promise<void> {
-  const path = `orders/${id}`;
-  try {
-    await deleteDoc(doc(db, 'orders', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiJson<{ ok: boolean }>(`/api/admin/orders/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function submitOrderCloud(input: {
@@ -833,33 +513,13 @@ export async function submitOrderCloud(input: {
   contact: string;
   service: string;
 }): Promise<{ orderCode: string }> {
-  const full_name = input.fullName.trim().slice(0, 100);
-  const contact = input.contact.trim().slice(0, 100);
-  const service = input.service.trim().slice(0, 80);
-
-  if (full_name.length < 2) {
-    throw new Error('Please enter your full name (at least 2 characters).');
-  }
-  if (contact.length < 3) {
-    throw new Error('Please enter a valid Instagram ID or WhatsApp number.');
-  }
-  if (!service) {
-    throw new Error('Please select a project or service type.');
-  }
-
-  const order_code = generateOrderCode();
-  try {
-    await addDoc(collection(db, 'orders'), {
-      order_code,
-      full_name,
-      contact,
-      service,
-      status: 'new',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return { orderCode: order_code };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'orders');
-  }
+  const res = await apiJson<{ ok: boolean; orderCode: string }>('/api/orders', {
+    method: 'POST',
+    body: JSON.stringify({
+      fullName: input.fullName.trim().slice(0, 100),
+      contact: input.contact.trim().slice(0, 100),
+      service: input.service.trim().slice(0, 80),
+    }),
+  });
+  return { orderCode: res.orderCode };
 }

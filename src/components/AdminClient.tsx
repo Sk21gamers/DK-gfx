@@ -22,37 +22,33 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
 import CloudImage from './CloudImage';
-import { ADMIN_OWNER_EMAIL, auth } from '../lib/firebase';
 import {
   addFaqCloud,
   addPortfolioCloud,
   addServiceCloud,
   addTestimonialCloud,
   changeAdminPassword,
-  checkAdminLockStatus,
-  claimAdminOwnerOnce,
   deleteFaqCloud,
   deleteOrderCloud,
   deletePortfolioCloud,
   deleteServiceCloud,
   deleteTestimonialCloud,
-  getFirebaseAuthErrorCode,
-  isUidAuthorizedAdmin,
+  getAdminSessionStatus,
   loadAdminDashboardData,
   saveCategoriesCloud,
   saveSiteConfigCloud,
+  setupAdminPasswordOnce,
   signInAdmin,
-  signInWithGoogleAdmin,
   signOutAdmin,
   updateFaqCloud,
   updateOrderStatusCloud,
   updatePortfolioCloud,
   updateServiceCloud,
   updateTestimonialCloud,
+  type GitHubSyncStatus,
 } from '../lib/cms';
-import { deleteMediaAssetIfManaged, uploadMediaAsset } from '../lib/media';
+import { uploadMediaAsset } from '../lib/media';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_SECTION_ORDER,
@@ -112,67 +108,23 @@ function broadcastSync(reason: string) {
   }
 }
 
-function mapAuthErrorMessage(err: unknown): { message: string; needsProviderToggle: boolean } {
-  const code = getFirebaseAuthErrorCode(err);
-  if (code === 'auth/popup-closed-by-user') {
-    return { message: 'Sign-in window was closed. Click again to sign in with Google.', needsProviderToggle: false };
-  }
-  if (code === 'auth/popup-blocked') {
-    return { message: 'Browser blocked the Google sign-in popup. Please allow popups and try again.', needsProviderToggle: false };
-  }
-  if (code === 'auth/operation-not-allowed') {
-    return {
-      message:
-        'Use Sign in with Google above, or enable Email/Password sign-in in Firebase Console.',
-      needsProviderToggle: true,
-    };
-  }
-  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-    return { message: 'Incorrect password.', needsProviderToggle: false };
-  }
-  if (code === 'auth/weak-password') {
-    return { message: 'Choose a password with at least 6 characters (8+ recommended).', needsProviderToggle: false };
-  }
-  if (code === 'auth/too-many-requests') {
-    return { message: 'Too many attempts. Please wait a few minutes and try again.', needsProviderToggle: false };
-  }
-  if (code === 'auth/network-request-failed') {
-    return { message: 'Network error. Please check your internet connection.', needsProviderToggle: false };
-  }
-  return {
-    message: err instanceof Error ? err.message : 'Sign-in failed. Please try again.',
-    needsProviderToggle: false,
-  };
-}
-
-function formatCloudError(err: unknown, fallback: string): string {
+function formatErrorMessage(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw) as { error?: string; path?: string };
-    if (parsed && typeof parsed.error === 'string') {
-      if (parsed.error.toLowerCase().includes('permission')) {
-        return `Permission denied on ${parsed.path || 'cloud database'}. Try signing out and back in.`;
-      }
-      return parsed.error;
-    }
-  } catch {
-    // Not a JSON FirestoreErrorInfo payload
-  }
-  return raw.length > 160 ? `${raw.slice(0, 157)}...` : raw;
+  return raw.length > 180 ? `${raw.slice(0, 177)}...` : raw;
 }
 
 export default function AdminClient({ onBackToSite }: { onBackToSite: () => void }) {
   const [authReady, setAuthReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [envManaged, setEnvManaged] = useState(false);
+  const [githubSync, setGithubSync] = useState<GitHubSyncStatus | null>(null);
   const [lockCheckError, setLockCheckError] = useState('');
-  const [needsProviderToggle, setNeedsProviderToggle] = useState(false);
 
-  // Firebase Auth state (Google primary + optional password fallback if lock exists)
+  // Simple direct password auth state
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswordLogin, setShowPasswordLogin] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
@@ -215,8 +167,6 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const logoFileRef = useRef<HTMLInputElement | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
-  const authInFlightRef = useRef(false);
-  const authCheckSeqRef = useRef(0);
 
   // Categories manager
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -268,103 +218,49 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       setTestimonials(data.testimonials);
       setNewTestimonial((prev) => ({ ...prev, sort_order: data.testimonials.length + 1 }));
       setOrders(data.orders);
+      if (data.githubSync) {
+        setGithubSync(data.githubSync);
+      }
     } catch (err) {
       console.error('Failed to load admin dashboard:', err);
-      flash('err', formatCloudError(err, 'Could not load cloud data. Check connection and retry.'));
+      flash('err', formatErrorMessage(err, 'Could not load dashboard data. Please refresh and retry.'));
     }
   }, [flash]);
 
   const checkSession = useCallback(async () => {
-    const seq = ++authCheckSeqRef.current;
     setLockCheckError('');
     try {
-      const lock = await checkAdminLockStatus();
-      if (seq !== authCheckSeqRef.current) return;
-      setSetupRequired(!lock.exists);
-      const user = auth.currentUser;
-      if (user) {
-        const ok = await isUidAuthorizedAdmin(user.uid, user.email, user.emailVerified);
-        if (seq !== authCheckSeqRef.current) return;
-        setAuthenticated(ok);
-      } else {
-        setAuthenticated(false);
+      const status = await getAdminSessionStatus();
+      setSetupRequired(Boolean(status.setupRequired));
+      setEnvManaged(Boolean(status.envManaged));
+      setAuthenticated(Boolean(status.authenticated));
+      if (status.githubSync) {
+        setGithubSync(status.githubSync);
       }
     } catch (err) {
-      if (seq !== authCheckSeqRef.current) return;
-      console.error('Admin lock check failed:', err);
-      setLockCheckError('Could not connect to cloud database. Please check your internet and retry.');
+      console.error('Admin session check failed:', err);
+      setLockCheckError('Could not connect to server. Please check your connection and retry.');
       setAuthenticated(false);
     } finally {
-      if (seq === authCheckSeqRef.current) setAuthReady(true);
+      setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (authInFlightRef.current) return;
-      const seq = ++authCheckSeqRef.current;
-      try {
-        const lock = await checkAdminLockStatus();
-        if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
-        setLockCheckError('');
-        setSetupRequired(!lock.exists);
-        if (user) {
-          const ok = await isUidAuthorizedAdmin(user.uid, user.email, user.emailVerified);
-          if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
-          setAuthenticated(ok);
-        } else {
-          setAuthenticated(false);
-        }
-      } catch (err) {
-        if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
-        console.error('Auth/lock sync error:', err);
-        setLockCheckError('Could not connect to cloud database. Please check your internet and retry.');
-        setAuthenticated(false);
-      } finally {
-        if (active && !authInFlightRef.current) setAuthReady(true);
-      }
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, []);
+    void checkSession();
+  }, [checkSession]);
 
   useEffect(() => {
     if (!authReady || !authenticated) return;
     void loadDashboard();
   }, [authReady, authenticated, loadDashboard]);
 
-  const handleGoogleAuth = async () => {
-    setAuthError('');
-    setNeedsProviderToggle(false);
-    authInFlightRef.current = true;
-    authCheckSeqRef.current += 1;
-    setAuthSubmitting(true);
-    try {
-      await signInWithGoogleAdmin();
-      setAuthenticated(true);
-      setAuthReady(true);
-      await loadDashboard();
-      broadcastSync('admin-login');
-    } catch (err) {
-      const mapped = mapAuthErrorMessage(err);
-      setAuthError(mapped.message);
-      setNeedsProviderToggle(mapped.needsProviderToggle);
-    } finally {
-      authInFlightRef.current = false;
-      setAuthSubmitting(false);
-    }
-  };
-
   const handlePasswordAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    setNeedsProviderToggle(false);
 
-    if (setupRequired && passwordInput.length < 8) {
-      setAuthError('Password must be at least 8 characters.');
+    if (setupRequired && passwordInput.length < 6) {
+      setAuthError('Password must be at least 6 characters.');
       return;
     }
     if (setupRequired && passwordInput !== confirmPassword) {
@@ -372,12 +268,10 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
 
-    authInFlightRef.current = true;
-    authCheckSeqRef.current += 1;
     setAuthSubmitting(true);
     try {
       if (setupRequired) {
-        await claimAdminOwnerOnce(passwordInput);
+        await setupAdminPasswordOnce(passwordInput);
       } else {
         await signInAdmin(passwordInput);
       }
@@ -389,28 +283,25 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       await loadDashboard();
       broadcastSync('admin-login');
     } catch (err) {
-      const mapped = mapAuthErrorMessage(err);
-      setAuthError(mapped.message);
-      setNeedsProviderToggle(mapped.needsProviderToggle);
+      setAuthError(formatErrorMessage(err, 'Sign-in failed. Please try again.'));
     } finally {
-      authInFlightRef.current = false;
       setAuthSubmitting(false);
     }
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 8) {
-      flash('err', 'New password must be at least 8 characters.');
+    if (newPassword.length < 6) {
+      flash('err', 'New password must be at least 6 characters.');
       return;
     }
     try {
       await changeAdminPassword(currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
-      flash('ok', 'Admin password updated permanently.');
+      flash('ok', 'Admin password updated & saved permanently.');
     } catch (err) {
-      flash('err', mapAuthErrorMessage(err).message || 'Could not change password.');
+      flash('err', formatErrorMessage(err, 'Could not change password.'));
     }
   };
 
@@ -434,7 +325,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       flash('ok', 'All site changes saved live across all devices.');
     } catch (err) {
       console.error('Save site config failed:', err);
-      flash('err', formatCloudError(err, 'Could not save site settings.'));
+      flash('err', formatErrorMessage(err, 'Could not save site settings.'));
     } finally {
       setSavingSite(false);
     }
@@ -463,7 +354,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('categories');
       flash('ok', 'Categories updated live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not save categories.'));
+      flash('err', formatErrorMessage(err, 'Could not save categories.'));
     }
   };
 
@@ -487,20 +378,16 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     setUploadingLogo(true);
-    const oldLogoUrl = siteDraft.aboutLogoUrl;
     try {
-      const mediaRef = await uploadMediaAsset(file, 'logo');
-      const nextDraft = { ...siteDraft, aboutLogoUrl: mediaRef };
+      const mediaUrl = await uploadMediaAsset(file, 'logo');
+      const nextDraft = { ...siteDraft, aboutLogoUrl: mediaUrl };
       const saved = await saveSiteConfigCloud(nextDraft);
       setSiteDraft(saved);
       setSavedSiteSnapshot(JSON.stringify(saved));
-      if (oldLogoUrl && oldLogoUrl !== mediaRef) {
-        await deleteMediaAssetIfManaged(oldLogoUrl);
-      }
       broadcastSync('logo-update');
       flash('ok', 'Logo uploaded & saved live on all devices.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not upload logo.'));
+      flash('err', formatErrorMessage(err, 'Could not upload logo.'));
     } finally {
       setUploadingLogo(false);
       if (logoFileRef.current) logoFileRef.current.value = '';
@@ -513,12 +400,10 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       return;
     }
     setReplacingId(item.id);
-    const prevUrl = item.image_url;
     try {
-      const mediaRef = await uploadMediaAsset(file, 'thumbnail');
-      const updatedItem: PortfolioItem = { ...item, image_url: mediaRef };
-      await updatePortfolioCloud(updatedItem, prevUrl);
-      setPortfolio((prev) => prev.map((p) => (p.id === item.id ? updatedItem : p)));
+      const mediaUrl = await uploadMediaAsset(file, 'thumbnail');
+      const savedItem = await updatePortfolioCloud({ ...item, image_url: mediaUrl });
+      setPortfolio((prev) => prev.map((p) => (p.id === item.id ? savedItem : p)));
       broadcastSync('portfolio-update');
       flash('ok', 'Thumbnail replaced & saved live on all devices.');
     } catch (err) {
@@ -593,7 +478,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('portfolio-update');
       flash('ok', 'Thumbnail saved live across all devices.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not update thumbnail.'));
+      flash('err', formatErrorMessage(err, 'Could not update thumbnail.'));
     }
   };
 
@@ -612,7 +497,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('portfolio-delete');
       flash('ok', 'Thumbnail deleted live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not delete thumbnail.'));
+      flash('err', formatErrorMessage(err, 'Could not delete thumbnail.'));
     }
   };
 
@@ -643,7 +528,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('service-add');
       flash('ok', 'Service added live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not add service.'));
+      flash('err', formatErrorMessage(err, 'Could not add service.'));
     }
   };
 
@@ -657,7 +542,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('service-update');
       flash('ok', 'Service saved live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not update service.'));
+      flash('err', formatErrorMessage(err, 'Could not update service.'));
     }
   };
 
@@ -674,7 +559,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('service-delete');
       flash('ok', 'Service deleted.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not delete service.'));
+      flash('err', formatErrorMessage(err, 'Could not delete service.'));
     }
   };
 
@@ -695,7 +580,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('faq-add');
       flash('ok', 'FAQ added live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not add FAQ.'));
+      flash('err', formatErrorMessage(err, 'Could not add FAQ.'));
     }
   };
 
@@ -709,7 +594,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('faq-update');
       flash('ok', 'FAQ saved live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not save FAQ.'));
+      flash('err', formatErrorMessage(err, 'Could not save FAQ.'));
     }
   };
 
@@ -726,7 +611,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('faq-delete');
       flash('ok', 'FAQ deleted.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not delete FAQ.'));
+      flash('err', formatErrorMessage(err, 'Could not delete FAQ.'));
     }
   };
 
@@ -757,7 +642,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('testimonial-add');
       flash('ok', 'Review added live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not add review.'));
+      flash('err', formatErrorMessage(err, 'Could not add review.'));
     }
   };
 
@@ -771,7 +656,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('testimonial-update');
       flash('ok', 'Review saved live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not update review.'));
+      flash('err', formatErrorMessage(err, 'Could not update review.'));
     }
   };
 
@@ -788,7 +673,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       broadcastSync('testimonial-delete');
       flash('ok', 'Testimonial deleted live.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not delete testimonial.'));
+      flash('err', formatErrorMessage(err, 'Could not delete testimonial.'));
     }
   };
 
@@ -798,7 +683,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status } : o)));
       flash('ok', `Order ${order.order_code} updated.`);
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not update order.'));
+      flash('err', formatErrorMessage(err, 'Could not update order.'));
     }
   };
 
@@ -814,7 +699,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       setOrders((prev) => prev.filter((o) => o.id !== id));
       flash('ok', 'Order deleted.');
     } catch (err) {
-      flash('err', formatCloudError(err, 'Could not delete order.'));
+      flash('err', formatErrorMessage(err, 'Could not delete order.'));
     }
   };
 
@@ -913,83 +798,71 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             <Lock className="h-4 w-4 text-neutral-900" />
           </div>
           <h1 className="mt-5 text-xl font-semibold tracking-tight text-neutral-950">
-            DK GFX Admin
+            {setupRequired ? 'Set Admin Password' : 'DK GFX Admin'}
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-neutral-600">
-            Sign in with your Google account (<span className="font-medium text-neutral-950">{ADMIN_OWNER_EMAIL}</span>) to edit everything live across all devices.
+            {setupRequired
+              ? 'Create your admin password once to lock and manage your portfolio.'
+              : 'Enter your admin password to login and manage your portfolio.'}
           </p>
 
-          <div className="mt-6 space-y-4">
-            <button
-              type="button"
-              disabled={authSubmitting}
-              onClick={() => void handleGoogleAuth()}
-              className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
-            >
-              <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
+          <form onSubmit={handlePasswordAuth} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="admin-pw" className="block text-xs font-medium text-neutral-700">
+                {setupRequired ? 'New Password' : 'Password'}
+              </label>
+              <input
+                id="admin-pw"
+                type="password"
+                required
+                autoFocus
+                autoComplete={setupRequired ? 'new-password' : 'current-password'}
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder={setupRequired ? 'At least 6 characters' : 'Enter password'}
+                className="mt-1.5 h-11 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
+              />
+            </div>
+
+            {setupRequired && (
+              <div>
+                <label htmlFor="admin-pw-confirm" className="block text-xs font-medium text-neutral-700">
+                  Confirm Password
+                </label>
+                <input
+                  id="admin-pw-confirm"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
                 />
-              </svg>
-              {authSubmitting ? 'Signing in...' : 'Sign in with Google'}
-            </button>
+              </div>
+            )}
 
             {authError && (
-              <div role="alert" className="space-y-2 rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2.5 text-xs font-medium text-neutral-900">
-                <p>{authError}</p>
-                {needsProviderToggle && (
-                  <a
-                    href="https://console.firebase.google.com/project/sustained-bonus-8v4kj/authentication/providers"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-block underline underline-offset-2 hover:text-neutral-700"
-                  >
-                    Open Firebase Console → Authentication
-                  </a>
-                )}
+              <div
+                role="alert"
+                className="rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2.5 text-xs font-medium text-neutral-900"
+              >
+                {authError}
               </div>
             )}
 
-            {!setupRequired && (
-              <div className="border-t border-neutral-200 pt-3 text-center">
-                <button
-                  type="button"
-                  onClick={() => setShowPasswordLogin((v) => !v)}
-                  className="text-xs font-medium text-neutral-500 hover:text-neutral-950"
-                >
-                  {showPasswordLogin ? 'Hide password login' : 'Or sign in with admin password'}
-                </button>
-              </div>
-            )}
-
-            {!setupRequired && showPasswordLogin && (
-              <form onSubmit={handlePasswordAuth} className="space-y-3 pt-1">
-                <div>
-                  <label htmlFor="admin-pw" className="block text-xs font-medium text-neutral-700">
-                    Password
-                  </label>
-                  <input
-                    id="admin-pw"
-                    type="password"
-                    required
-                    autoComplete="current-password"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Enter password"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={authSubmitting}
-                  className="h-10 w-full rounded-lg border border-neutral-300 bg-white text-xs font-medium text-neutral-950 transition-colors hover:bg-neutral-50 disabled:opacity-60"
-                >
-                  {authSubmitting ? 'Please wait...' : 'Sign In with Password'}
-                </button>
-              </form>
-            )}
-          </div>
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="flex h-11 w-full items-center justify-center rounded-lg bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
+            >
+              {authSubmitting
+                ? 'Please wait...'
+                : setupRequired
+                ? 'Save Password & Login'
+                : 'Sign In'}
+            </button>
+          </form>
 
           <button
             type="button"
@@ -2059,31 +1932,68 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {/* SECURITY TAB */}
           {activeTab === 'security' && (
             <section className="space-y-5">
-              <div className="max-w-md space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Admin Account</h2>
+              <div className="max-w-lg space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                  Database &amp; Sync
+                </h2>
                 <p className="text-xs leading-relaxed text-neutral-600">
-                  Signed in via Firebase Authentication. Only the verified owner account has access to update this portfolio.
+                  {githubSync?.enabled
+                    ? `Connected to GitHub repository (${githubSync.repo} on ${githubSync.branch}). Every thumbnail upload, review, and text change is automatically saved to ${githubSync.path} and synced live across all devices.`
+                    : 'Running on local database file (data/dkgfx.json). Add GITHUB_TOKEN in your Render environment variables to auto-save every admin update and uploaded thumbnail to Sk21gamers/DK-gfx across restarts.'}
                 </p>
-                <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 text-xs font-medium text-neutral-900">
-                  {auth.currentUser?.email || ADMIN_OWNER_EMAIL}
-                </div>
+                {githubSync?.lastError && (
+                  <p className="rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2 text-xs text-neutral-900">
+                    Last sync note: {githubSync.lastError}
+                  </p>
+                )}
               </div>
 
-              {auth.currentUser?.providerData?.some((p) => p.providerId === 'password') && (
-                <form onSubmit={handleChangePassword} className="max-w-md space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Change Admin Password</h2>
+              {envManaged ? (
+                <div className="max-w-lg space-y-2 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                    Admin Password
+                  </h2>
+                  <p className="text-xs leading-relaxed text-neutral-600">
+                    Your login password is currently managed by the <span className="font-mono text-neutral-900">ADMIN_PASSWORD</span> environment variable on Render.
+                  </p>
+                </div>
+              ) : (
+                <form
+                  onSubmit={handleChangePassword}
+                  className="max-w-lg space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6"
+                >
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                    Change Admin Password
+                  </h2>
                   <p className="text-xs text-neutral-500">
-                    Your password is stored permanently in the cloud and works across every phone and browser.
+                    Updates your admin password directly in the database and syncs across restarts.
                   </p>
                   <label className="block text-xs font-medium text-neutral-700">
                     Current Password
-                    <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
+                    <input
+                      type="password"
+                      required
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className={inputCls}
+                    />
                   </label>
                   <label className="block text-xs font-medium text-neutral-700">
                     New Password
-                    <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" className={inputCls} />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className={inputCls}
+                    />
                   </label>
-                  <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <button
+                    type="submit"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800"
+                  >
                     <Save className="h-3.5 w-3.5" />
                     Update Password
                   </button>

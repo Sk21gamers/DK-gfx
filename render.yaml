@@ -15,3 +15,11 @@ services:
         sync: false
       - key: SESSION_SECRET
         generateValue: true
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        value: Sk21gamers/DK-gfx
+      - key: GITHUB_BRANCH
+        value: main
+      - key: GITHUB_DB_PATH
+        value: data/dkgfx.json

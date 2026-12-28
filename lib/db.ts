@@ -176,7 +176,13 @@ interface SessionRow {
   created_at: string;
 }
 
-interface StoreData {
+export interface MediaEntry {
+  mimeType: string;
+  dataBase64: string;
+  created_at: string;
+}
+
+export interface StoreData {
   meta: Record<string, string>;
   categories: string[];
   portfolio: PortfolioRow[];
@@ -185,6 +191,7 @@ interface StoreData {
   testimonials: TestimonialRow[];
   orders: OrderRow[];
   sessions: SessionRow[];
+  media: Record<string, MediaEntry>;
   counters: {
     portfolio: number;
     services: number;
@@ -198,7 +205,8 @@ export interface AppDatabase {
   filePath: string;
   writable: boolean;
   data: StoreData;
-  save: () => void;
+  onSave?: (data: StoreData) => void;
+  save: (triggerHook?: boolean) => void;
 }
 
 export const DEFAULT_SECTION_ORDER: SectionId[] = ['work', 'about', 'testimonials'];
@@ -552,6 +560,7 @@ function createInitialStore(initialAdminPassword?: string): StoreData {
     testimonials,
     orders: [],
     sessions: [],
+    media: {},
     counters: {
       portfolio: portfolio.length,
       services: services.length,
@@ -606,6 +615,7 @@ export function initDatabase(initialAdminPassword?: string, rootDir = ROOT_DIR):
   if (!Array.isArray(data.testimonials)) data.testimonials = [];
   if (!Array.isArray(data.orders)) data.orders = [];
   if (!Array.isArray(data.sessions)) data.sessions = [];
+  if (!data.media || typeof data.media !== 'object') data.media = {};
   if (!data.counters) {
     data.counters = {
       portfolio: data.portfolio.reduce((m, r) => Math.max(m, r.id), 0),
@@ -630,19 +640,90 @@ export function initDatabase(initialAdminPassword?: string, rootDir = ROOT_DIR):
     filePath,
     writable,
     data,
-    save() {
+    save(triggerHook = true) {
       if (writeStoreAtomic(db.filePath, db.data)) {
         db.writable = true;
-        return;
-      }
-      if (db.filePath !== TMP_DB_PATH) {
+      } else if (db.filePath !== TMP_DB_PATH) {
         db.filePath = TMP_DB_PATH;
         db.writable = writeStoreAtomic(db.filePath, db.data);
+      }
+      if (triggerHook && db.onSave) {
+        db.onSave(db.data);
       }
     },
   };
 
   return db;
+}
+
+export function setDatabaseOnSaveHook(db: AppDatabase, hook: (data: StoreData) => void): void {
+  db.onSave = hook;
+}
+
+export function replaceStoreData(
+  db: AppDatabase,
+  remote: Partial<StoreData>,
+  initialAdminPassword?: string
+): void {
+  if (!remote || typeof remote !== 'object' || !Array.isArray(remote.portfolio)) {
+    return;
+  }
+  const currentSecret = db.data.meta?.session_secret;
+  const currentSessions = Array.isArray(db.data.sessions) ? db.data.sessions : [];
+  db.data = {
+    meta: remote.meta && typeof remote.meta === 'object' ? { ...remote.meta } : {},
+    categories:
+      Array.isArray(remote.categories) && remote.categories.length > 0
+        ? [...remote.categories]
+        : [...DEFAULT_CATEGORIES],
+    portfolio: Array.isArray(remote.portfolio) ? remote.portfolio : [],
+    services: Array.isArray(remote.services) ? remote.services : [],
+    faqs: Array.isArray(remote.faqs) ? remote.faqs : [],
+    testimonials: Array.isArray(remote.testimonials) ? remote.testimonials : [],
+    orders: Array.isArray(remote.orders) ? remote.orders : [],
+    sessions: Array.isArray(remote.sessions) ? remote.sessions : currentSessions,
+    media: remote.media && typeof remote.media === 'object' ? remote.media : {},
+    counters: remote.counters || {
+      portfolio: remote.portfolio.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0),
+      services: (remote.services || []).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0),
+      faqs: (remote.faqs || []).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0),
+      testimonials: (remote.testimonials || []).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0),
+      orders: (remote.orders || []).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0),
+    },
+  };
+  if (!db.data.meta.session_secret && currentSecret) {
+    db.data.meta.session_secret = currentSecret;
+  }
+  if (!db.data.meta.admin_password_hash && initialAdminPassword && initialAdminPassword.trim().length > 0) {
+    db.data.meta.admin_password_hash = hashPassword(initialAdminPassword.trim());
+  }
+  db.save(false);
+}
+
+export function saveMedia(
+  db: AppDatabase,
+  id: string,
+  mimeType: string,
+  dataBase64: string
+): void {
+  if (!db.data.media) db.data.media = {};
+  db.data.media[id] = {
+    mimeType,
+    dataBase64,
+    created_at: nowIso(),
+  };
+  db.save();
+}
+
+export function getMedia(db: AppDatabase, id: string): MediaEntry | null {
+  return db.data.media?.[id] || null;
+}
+
+export function deleteMedia(db: AppDatabase, id: string): boolean {
+  if (!db.data.media || !db.data.media[id]) return false;
+  delete db.data.media[id];
+  db.save();
+  return true;
 }
 
 export function getMeta(db: AppDatabase, key: string): string | undefined {

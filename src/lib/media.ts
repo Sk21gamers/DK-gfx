@@ -1,45 +1,14 @@
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
-
 export type MediaKind = 'thumbnail' | 'logo' | 'avatar';
 
-const MEDIA_PREFIX = 'media://';
-const STORAGE_CACHE_PREFIX = 'dkgfx_media_v1_';
+const ADMIN_TOKEN_KEY = 'dkgfx_admin_token';
 const MAX_DATA_URL_LEN = 740_000;
 const MAX_BINARY_BYTES = 590_000;
 
-const memoryCache = new Map<string, string>();
-const inflightRequests = new Map<string, Promise<string | null>>();
-
-export function isMediaRef(url: string | undefined | null): boolean {
-  return typeof url === 'string' && /^media:\/\/[a-zA-Z0-9_\-]{1,128}$/.test(url.trim());
-}
-
-export function extractMediaId(url: string): string {
-  return url.trim().slice(MEDIA_PREFIX.length);
-}
-
-function readLocalCache(assetId: string): string | null {
+function getStoredAdminToken(): string {
   try {
-    return window.localStorage.getItem(STORAGE_CACHE_PREFIX + assetId);
+    return window.localStorage.getItem(ADMIN_TOKEN_KEY) || '';
   } catch {
-    return null;
-  }
-}
-
-function writeLocalCache(assetId: string, dataUrl: string): void {
-  try {
-    window.localStorage.setItem(STORAGE_CACHE_PREFIX + assetId, dataUrl);
-  } catch {
-    // Ignore storage quota errors (memory cache still serves the session)
-  }
-}
-
-function removeLocalCache(assetId: string): void {
-  try {
-    window.localStorage.removeItem(STORAGE_CACHE_PREFIX + assetId);
-  } catch {
-    // Ignore
+    return '';
   }
 }
 
@@ -123,7 +92,6 @@ export async function compressImageForCloud(
     throw new Error('Please pick an image smaller than 15 MB.');
   }
 
-  // Preserve small animated GIFs or tiny PNGs verbatim
   if (file.type === 'image/gif' && file.size <= MAX_BINARY_BYTES) {
     const raw = await readRawDataUrl(file);
     const bytes = estimateBase64Bytes(raw);
@@ -184,89 +152,30 @@ export async function compressImageForCloud(
   throw new Error('Image is still too large after compression. Try a smaller JPG or WEBP file.');
 }
 
-function generateAssetId(kind: MediaKind): string {
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${kind}-${Date.now()}-${rand}`;
-}
-
 export async function uploadMediaAsset(file: File, kind: MediaKind): Promise<string> {
   const compressed = await compressImageForCloud(file, kind);
-  const assetId = generateAssetId(kind);
-  const path = `mediaAssets/${assetId}`;
-
-  try {
-    await setDoc(doc(db, 'mediaAssets', assetId), {
-      dataUrl: compressed.dataUrl,
-      mimeType: compressed.mimeType,
-      byteSize: compressed.byteSize,
-      kind,
-      createdAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
+  const token = getStoredAdminToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'fetch',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
 
-  memoryCache.set(assetId, compressed.dataUrl);
-  writeLocalCache(assetId, compressed.dataUrl);
-  return `${MEDIA_PREFIX}${assetId}`;
-}
+  const res = await fetch('/api/admin/upload-image', {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({
+      imageData: compressed.dataUrl,
+      prefix: kind === 'thumbnail' ? 'work' : kind,
+    }),
+  });
 
-export async function deleteMediaAssetIfManaged(url: string | undefined | null): Promise<void> {
-  if (!isMediaRef(url)) return;
-  const assetId = extractMediaId(url!);
-  const path = `mediaAssets/${assetId}`;
-  memoryCache.delete(assetId);
-  removeLocalCache(assetId);
-  try {
-    await deleteDoc(doc(db, 'mediaAssets', assetId));
-  } catch (err) {
-    console.warn('Could not delete old media asset:', path, err);
+  const payload = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+  if (!res.ok || !payload.url) {
+    throw new Error(payload.error || 'Could not upload image right now.');
   }
-}
-
-export function getCachedMediaUrl(url: string): string | null {
-  if (!isMediaRef(url)) return url;
-  const assetId = extractMediaId(url);
-  const mem = memoryCache.get(assetId);
-  if (mem) return mem;
-  const stored = readLocalCache(assetId);
-  if (stored) {
-    memoryCache.set(assetId, stored);
-    return stored;
-  }
-  return null;
-}
-
-export async function resolveMediaUrl(url: string): Promise<string | null> {
-  if (!url) return null;
-  if (!isMediaRef(url)) return url;
-
-  const cached = getCachedMediaUrl(url);
-  if (cached) return cached;
-
-  const assetId = extractMediaId(url);
-  const existing = inflightRequests.get(assetId);
-  if (existing) return existing;
-
-  const promise = (async () => {
-    try {
-      const snap = await getDoc(doc(db, 'mediaAssets', assetId));
-      if (!snap.exists()) return null;
-      const dataUrl = String(snap.data()?.dataUrl || '');
-      if (!dataUrl.startsWith('data:image/')) return null;
-      memoryCache.set(assetId, dataUrl);
-      writeLocalCache(assetId, dataUrl);
-      return dataUrl;
-    } catch (err) {
-      console.error('Failed to load cloud image:', assetId, err);
-      return null;
-    } finally {
-      inflightRequests.delete(assetId);
-    }
-  })();
-
-  inflightRequests.set(assetId, promise);
-  return promise;
+  return payload.url;
 }

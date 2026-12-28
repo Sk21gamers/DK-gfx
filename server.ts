@@ -37,7 +37,18 @@ import {
   deleteSession,
   hashPassword,
   verifyPassword,
+  setDatabaseOnSaveHook,
+  replaceStoreData,
+  saveMedia,
+  getMedia,
+  deleteMedia,
+  type StoreData,
 } from './lib/db.ts';
+import {
+  getGitHubSyncStatus,
+  pullStoreFromGitHub,
+  scheduleGitHubPush,
+} from './lib/github-sync.ts';
 import {
   NOTIFICATION_SETTING_KEYS,
   getPublicNotificationSummary,
@@ -61,7 +72,6 @@ const UPLOADS_DIR = path.join(ROOT_DIR, 'uploads');
 const CUSTOM_UPLOADS_DIR = path.join(UPLOADS_DIR, 'custom');
 const PUBLIC_UPLOADS_DIR = path.join(ROOT_DIR, 'public', 'uploads');
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 const LOGIN_RATE_WINDOW_MS = 1000 * 60 * 15;
@@ -82,6 +92,17 @@ try {
 }
 
 const db = initDatabase(ENV_ADMIN_PASSWORD || undefined, ROOT_DIR);
+
+function getSessionSecret(): string {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret) return envSecret;
+  let stored = getMeta(db, 'session_secret');
+  if (!stored) {
+    stored = crypto.randomBytes(32).toString('hex');
+    setMeta(db, 'session_secret', stored);
+  }
+  return stored;
+}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -105,7 +126,7 @@ function parseCookies(req: Request): Record<string, string> {
 }
 
 function hashSessionToken(token: string): string {
-  return crypto.createHmac('sha256', SESSION_SECRET).update(token).digest('hex');
+  return crypto.createHmac('sha256', getSessionSecret()).update(token).digest('hex');
 }
 
 function isAdminClaimed(): boolean {
@@ -126,9 +147,18 @@ function verifyAdminPasswordInput(password: string): boolean {
   return verifyPassword(password, storedHash);
 }
 
-function getAuthenticatedSession(req: Request) {
+function extractRawToken(req: Request): string {
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
   const cookies = parseCookies(req);
-  const rawToken = cookies.dkgfx_session;
+  return cookies.dkgfx_session || '';
+}
+
+function getAuthenticatedSession(req: Request) {
+  const rawToken = extractRawToken(req);
   if (!rawToken) return null;
   return findValidSession(db, hashSessionToken(rawToken));
 }
@@ -185,22 +215,37 @@ function clearSessionCookie(res: Response) {
 }
 
 function saveBase64Image(dataUrl: string, prefix = 'img'): string {
-  const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl || '');
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl || '');
   if (!match) {
     throw new Error('Unsupported image format. Use PNG, JPG, WEBP, or GIF.');
   }
-  const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length > 8 * 1024 * 1024) {
-    throw new Error('Image size must be under 8 MB.');
+  let mimeType = match[1].toLowerCase();
+  if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+  const base64Data = match[2];
+  const buffer = Buffer.from(base64Data, 'base64');
+  if (buffer.length > 4 * 1024 * 1024) {
+    throw new Error('Image size must be under 4 MB.');
   }
-  const filename = `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-  const fullPath = path.resolve(activeCustomUploadsDir, filename);
-  if (!fullPath.startsWith(activeCustomUploadsDir + path.sep)) {
-    throw new Error('Invalid upload path.');
+  const safePrefix = prefix.replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || 'img';
+  const mediaId = `${safePrefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  saveMedia(db, mediaId, mimeType, base64Data);
+  return `/api/media/${mediaId}`;
+}
+
+function cleanupManagedImage(imageUrl: string | undefined | null) {
+  if (!imageUrl) return;
+  if (imageUrl.startsWith('/api/media/')) {
+    const mediaId = imageUrl.replace(/^\/api\/media\//, '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (mediaId) deleteMedia(db, mediaId);
+    return;
   }
-  fs.writeFileSync(fullPath, buffer);
-  return `/uploads/custom/${filename}`;
+  if (imageUrl.startsWith('/uploads/custom/')) {
+    const filename = imageUrl.replace(/^\/uploads\/custom\//, '');
+    const target = path.resolve(activeCustomUploadsDir, filename);
+    if (target.startsWith(activeCustomUploadsDir + path.sep) && fs.existsSync(target)) {
+      fs.unlinkSync(target);
+    }
+  }
 }
 
 function normalizeImageInput(imageData: unknown, imageUrl: unknown, prefix = 'img'): string {
@@ -209,7 +254,14 @@ function normalizeImageInput(imageData: unknown, imageUrl: unknown, prefix = 'im
   }
   const url = String(imageUrl || '').trim();
   if (!url) return '';
-  if (url.startsWith('/uploads/') || url.startsWith('/src/assets/')) return url;
+  if (
+    url.startsWith('/api/media/') ||
+    url.startsWith('/uploads/') ||
+    url.startsWith('/assets/') ||
+    url.startsWith('/src/assets/')
+  ) {
+    return url;
+  }
 
   const driveFileMatch =
     /drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/i.exec(url) ||
@@ -240,9 +292,10 @@ function checkRateLimit(ip: string): boolean {
 }
 
 function getPublicPortfolioPayload() {
+  const categories = getCategories(db);
   return {
-    siteConfig: getSiteConfig(db),
-    categories: getCategories(db),
+    siteConfig: { ...getSiteConfig(db), categories },
+    categories,
     portfolio: listPortfolio(db),
     services: listServices(db),
     testimonials: listTestimonials(db),
@@ -265,6 +318,23 @@ app.get('/download/dk-gfx-portfolio.zip', (_req, res) => {
     return res.status(404).json({ error: 'Zip archive not found' });
   }
   return res.download(zipPath, 'dk-gfx-portfolio.zip');
+});
+
+// Serve uploaded media images stored in DB (persists across Render restarts & GitHub sync)
+app.get('/api/media/:id', (req, res) => {
+  const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!id) {
+    return res.status(400).json({ error: 'Invalid media id' });
+  }
+  const entry = getMedia(db, id);
+  if (!entry) {
+    return res.status(404).json({ error: 'Media asset not found' });
+  }
+  const buf = Buffer.from(entry.dataBase64, 'base64');
+  res.setHeader('Content-Type', entry.mimeType || 'image/webp');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.send(buf);
 });
 
 // Serve uploaded custom and public/uploads assets safely with path traversal check
@@ -392,7 +462,7 @@ app.post('/api/orders', async (req, res) => {
   }
 });
 
-// Admin Auth & First-run setup (password-only, zero Google login, zero email)
+// Admin Auth & First-run setup (simple direct password login, GitHub/JSON persisted)
 app.get('/api/admin/session', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const setupRequired = ENV_ADMIN_PASSWORD.length === 0 && !isAdminClaimed();
@@ -400,6 +470,7 @@ app.get('/api/admin/session', (req, res) => {
     authenticated: Boolean(getAuthenticatedSession(req)),
     setupRequired,
     envManaged: ENV_ADMIN_PASSWORD.length > 0,
+    githubSync: getGitHubSyncStatus(),
   });
 });
 
@@ -411,14 +482,14 @@ app.post('/api/admin/setup', (req, res) => {
     return res.status(403).json({ error: 'Admin password is already configured.' });
   }
   const password = String(req.body?.password || '');
-  if (password.length < 8) {
-    return res.status(400).json({ error: 'Choose an admin password with at least 8 characters.' });
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Choose an admin password with at least 6 characters.' });
   }
   setMeta(db, 'admin_password_hash', hashPassword(password));
   const rawToken = crypto.randomBytes(32).toString('hex');
   createSession(db, hashSessionToken(rawToken), Date.now() + SESSION_TTL_MS);
   setSessionCookie(req, res, rawToken);
-  return res.status(201).json({ ok: true });
+  return res.status(201).json({ ok: true, token: rawToken });
 });
 
 app.post('/api/admin/login', (req, res) => {
@@ -437,13 +508,13 @@ app.post('/api/admin/login', (req, res) => {
   const rawToken = crypto.randomBytes(32).toString('hex');
   createSession(db, hashSessionToken(rawToken), Date.now() + SESSION_TTL_MS);
   setSessionCookie(req, res, rawToken);
-  return res.json({ ok: true });
+  return res.json({ ok: true, token: rawToken });
 });
 
 app.post('/api/admin/logout', (req, res) => {
-  const cookies = parseCookies(req);
-  if (cookies.dkgfx_session) {
-    deleteSession(db, hashSessionToken(cookies.dkgfx_session));
+  const rawToken = extractRawToken(req);
+  if (rawToken) {
+    deleteSession(db, hashSessionToken(rawToken));
   }
   clearSessionCookie(res);
   return res.json({ ok: true });
@@ -458,13 +529,25 @@ app.get('/api/admin/dashboard', (_req, res) => {
     ...getPublicPortfolioPayload(),
     orders: listOrders(db),
     notifications: getPublicNotificationSummary(db),
+    githubSync: getGitHubSyncStatus(),
   });
 });
 
 app.put('/api/admin/site-config', (req, res) => {
-  const updated = saveSiteConfig(db, req.body || {});
+  const previousLogo = getSiteConfig(db).aboutLogoUrl;
+  const body = req.body || {};
+  if (Array.isArray(body.categories)) {
+    saveCategories(db, body.categories);
+  }
+  const updated = saveSiteConfig(db, body);
+  if (previousLogo && previousLogo !== updated.aboutLogoUrl) {
+    cleanupManagedImage(previousLogo);
+  }
   broadcastPortfolioUpdate('site-config');
-  res.json({ ok: true, siteConfig: updated });
+  res.json({
+    ok: true,
+    siteConfig: { ...updated, categories: getCategories(db) },
+  });
 });
 
 app.post('/api/admin/upload-image', (req, res) => {
@@ -491,7 +574,7 @@ app.post('/api/admin/portfolio', (req, res) => {
   try {
     const body = req.body || {};
     const title = String(body.title || '').trim().slice(0, 120);
-    const category = String(body.category || 'Gaming').trim().slice(0, 40) || 'Gaming';
+    const category = String(body.category || 'Selected').trim().slice(0, 40) || 'Selected';
     const rowGroup = [1, 2, 3].includes(Number(body.row_group)) ? Number(body.row_group) : 1;
     const sortOrder = Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0;
     const imageUrl = normalizeImageInput(body.imageData, body.image_url, 'work');
@@ -536,6 +619,10 @@ app.put('/api/admin/portfolio/:id', (req, res) => {
       image_url: nextImage || existing.image_url,
     });
 
+    if (nextImage && existing.image_url !== nextImage) {
+      cleanupManagedImage(existing.image_url);
+    }
+
     broadcastPortfolioUpdate('portfolio-update');
     return res.json({ ok: true, item });
   } catch (err) {
@@ -548,13 +635,7 @@ app.delete('/api/admin/portfolio/:id', (req, res) => {
   const removed = deletePortfolio(db, id);
   if (!removed) return res.status(404).json({ error: 'Portfolio item not found' });
 
-  if (removed.image_url.startsWith('/uploads/custom/')) {
-    const filename = removed.image_url.replace(/^\/uploads\/custom\//, '');
-    const target = path.resolve(activeCustomUploadsDir, filename);
-    if (target.startsWith(activeCustomUploadsDir + path.sep) && fs.existsSync(target)) {
-      fs.unlinkSync(target);
-    }
-  }
+  cleanupManagedImage(removed.image_url);
   broadcastPortfolioUpdate('portfolio-delete');
   return res.json({ ok: true });
 });
@@ -608,8 +689,8 @@ app.post('/api/admin/testimonials', (req, res) => {
     const body = req.body || {};
     const clientName = String(body.client_name || '').trim().slice(0, 100);
     const reviewText = String(body.review_text || '').trim().slice(0, 800);
-    if (!clientName || !reviewText) {
-      return res.status(400).json({ error: 'Client name and review text are required.' });
+    if (!reviewText) {
+      return res.status(400).json({ error: 'Review text is required.' });
     }
     const testimonial = addTestimonial(db, {
       client_name: clientName,
@@ -731,7 +812,7 @@ app.post('/api/admin/notifications/test', async (_req, res) => {
     order_code: 'DK-TEST01',
     full_name: 'Test Creator',
     contact: '@test_creator',
-    service: '3D Thumbnails',
+    service: 'Custom Thumbnails',
     video_topic: 'Test notification from DK GFX Admin Panel',
     created_at: new Date().toISOString(),
   };
@@ -751,14 +832,25 @@ app.put('/api/admin/password', (req, res) => {
   if (!storedHash || !verifyPassword(currentPassword, storedHash)) {
     return res.status(400).json({ error: 'Current password is incorrect.' });
   }
-  if (newPassword.length < 8) {
-    return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters.' });
   }
   setMeta(db, 'admin_password_hash', hashPassword(newPassword));
   return res.json({ ok: true });
 });
 
 async function startServer() {
+  const remoteStore = await pullStoreFromGitHub<StoreData>();
+  if (remoteStore) {
+    replaceStoreData(db, remoteStore, ENV_ADMIN_PASSWORD || undefined);
+    console.log('Loaded latest portfolio database from GitHub sync.');
+  }
+  // Ensure session secret exists before enabling automatic GitHub pushes
+  getSessionSecret();
+  setDatabaseOnSaveHook(db, (data) => {
+    scheduleGitHubPush(data);
+  });
+
   const isCloudRuntime =
     Boolean(process.env.K_SERVICE) ||
     Boolean(process.env.RENDER) ||
@@ -794,7 +886,7 @@ async function startServer() {
   const HOST = isCloudRuntime ? '0.0.0.0' : process.env.HOST || '0.0.0.0';
   const server = app.listen(PORT, HOST, () => {
     console.log(
-      `DK GFX Portfolio running at http://${HOST}:${PORT} (mode=${isProd ? 'production' : 'dev'}, dist=${hasBuiltIndex}, dbWritable=${db.writable}, node=${process.version})`
+      `DK GFX Portfolio running at http://${HOST}:${PORT} (mode=${isProd ? 'production' : 'dev'}, dist=${hasBuiltIndex}, dbWritable=${db.writable}, githubSync=${getGitHubSyncStatus().enabled}, node=${process.version})`
     );
   });
   server.on('error', (err) => {
