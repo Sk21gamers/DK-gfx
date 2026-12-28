@@ -3,8 +3,8 @@ import { getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-// Internal opaque credential identifier used with Firebase Auth so the admin UI
-// stays strictly password-only (never displayed, never entered, no inbox required).
+// Bootstrapped Firebase Google Admin owner email & legacy auth key
+export const ADMIN_OWNER_EMAIL = '77pky0398reco@gmail.com';
 export const ADMIN_AUTH_KEY = 'dkgfx-owner@dkgfx-admin.app';
 
 const app = initializeApp(firebaseConfig);

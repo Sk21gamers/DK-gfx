@@ -24,6 +24,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == '77pky0398reco@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function isOwnerLockHolder() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/adminLock/owner)
@@ -31,9 +37,9 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isOwnerLockHolder() || (
-        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isBootstrappedAdmin()
+        || isOwnerLockHolder()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
     function isOptStr(data, key, maxLen) {
@@ -351,7 +357,7 @@ service cloud.firestore {
       allow get: if docId == 'connection';
     }
 
-    // 4. Immutable Claim-Once Owner Lock (password-only UID ownership)
+    // 4. Immutable Claim-Once Owner Lock (restricted to bootstrapped owner)
     match /adminLock/{lockId} {
       allow get: if isValidId(lockId) && lockId == 'owner';
       allow create: if isSignedIn()
@@ -360,7 +366,8 @@ service cloud.firestore {
         && isValidAdminLock(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
-        && !exists(/databases/$(database)/documents/adminLock/owner);
+        && !exists(/databases/$(database)/documents/adminLock/owner)
+        && isBootstrappedAdmin();
       allow update, delete: if false;
     }
 

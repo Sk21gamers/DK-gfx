@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import CloudImage from './CloudImage';
-import { auth } from '../lib/firebase';
+import { ADMIN_OWNER_EMAIL, auth } from '../lib/firebase';
 import {
   addFaqCloud,
   addPortfolioCloud,
@@ -44,6 +44,7 @@ import {
   saveCategoriesCloud,
   saveSiteConfigCloud,
   signInAdmin,
+  signInWithGoogleAdmin,
   signOutAdmin,
   updateFaqCloud,
   updateOrderStatusCloud,
@@ -113,10 +114,16 @@ function broadcastSync(reason: string) {
 
 function mapAuthErrorMessage(err: unknown): { message: string; needsProviderToggle: boolean } {
   const code = getFirebaseAuthErrorCode(err);
+  if (code === 'auth/popup-closed-by-user') {
+    return { message: 'Sign-in window was closed. Click again to sign in with Google.', needsProviderToggle: false };
+  }
+  if (code === 'auth/popup-blocked') {
+    return { message: 'Browser blocked the Google sign-in popup. Please allow popups and try again.', needsProviderToggle: false };
+  }
   if (code === 'auth/operation-not-allowed') {
     return {
       message:
-        'One-time Firebase setup needed: turn on Email/Password sign-in in Firebase Console, then come back and press Save Password & Enter.',
+        'Use Sign in with Google above, or enable Email/Password sign-in in Firebase Console.',
       needsProviderToggle: true,
     };
   }
@@ -162,9 +169,10 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   const [lockCheckError, setLockCheckError] = useState('');
   const [needsProviderToggle, setNeedsProviderToggle] = useState(false);
 
-  // Strictly PASSWORD ONLY (no Google login, no email field, no Firebase Console)
+  // Firebase Auth state (Google primary + optional password fallback if lock exists)
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswordLogin, setShowPasswordLogin] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
@@ -274,8 +282,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       if (seq !== authCheckSeqRef.current) return;
       setSetupRequired(!lock.exists);
       const user = auth.currentUser;
-      if (user && lock.exists) {
-        const ok = await isUidAuthorizedAdmin(user.uid);
+      if (user) {
+        const ok = await isUidAuthorizedAdmin(user.uid, user.email, user.emailVerified);
         if (seq !== authCheckSeqRef.current) return;
         setAuthenticated(ok);
       } else {
@@ -284,7 +292,6 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     } catch (err) {
       if (seq !== authCheckSeqRef.current) return;
       console.error('Admin lock check failed:', err);
-      // Never falsely show "Set Admin Password" when cloud check fails
       setLockCheckError('Could not connect to cloud database. Please check your internet and retry.');
       setAuthenticated(false);
     } finally {
@@ -302,8 +309,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
         if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
         setLockCheckError('');
         setSetupRequired(!lock.exists);
-        if (user && lock.exists) {
-          const ok = await isUidAuthorizedAdmin(user.uid);
+        if (user) {
+          const ok = await isUidAuthorizedAdmin(user.uid, user.email, user.emailVerified);
           if (!active || authInFlightRef.current || seq !== authCheckSeqRef.current) return;
           setAuthenticated(ok);
         } else {
@@ -328,6 +335,28 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     if (!authReady || !authenticated) return;
     void loadDashboard();
   }, [authReady, authenticated, loadDashboard]);
+
+  const handleGoogleAuth = async () => {
+    setAuthError('');
+    setNeedsProviderToggle(false);
+    authInFlightRef.current = true;
+    authCheckSeqRef.current += 1;
+    setAuthSubmitting(true);
+    try {
+      await signInWithGoogleAdmin();
+      setAuthenticated(true);
+      setAuthReady(true);
+      await loadDashboard();
+      broadcastSync('admin-login');
+    } catch (err) {
+      const mapped = mapAuthErrorMessage(err);
+      setAuthError(mapped.message);
+      setNeedsProviderToggle(mapped.needsProviderToggle);
+    } finally {
+      authInFlightRef.current = false;
+      setAuthSubmitting(false);
+    }
+  };
 
   const handlePasswordAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -876,7 +905,6 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     );
   }
 
-  // Strictly PASSWORD ONLY login (NO Google login, NO email field)
   if (!authenticated) {
     return (
       <div className="dk-edge-gradient flex min-h-screen flex-col items-center justify-center px-5 py-12">
@@ -885,49 +913,27 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             <Lock className="h-4 w-4 text-neutral-900" />
           </div>
           <h1 className="mt-5 text-xl font-semibold tracking-tight text-neutral-950">
-            {setupRequired ? 'Set Admin Password' : 'DK GFX Admin'}
+            DK GFX Admin
           </h1>
-          <p className="mt-1.5 text-sm leading-relaxed text-neutral-500">
-            {setupRequired
-              ? 'Create your admin password once. It saves permanently in the cloud across all phones & deploys.'
-              : 'Enter your admin password to edit everything live.'}
+          <p className="mt-1.5 text-sm leading-relaxed text-neutral-600">
+            Sign in with your Google account (<span className="font-medium text-neutral-950">{ADMIN_OWNER_EMAIL}</span>) to edit everything live across all devices.
           </p>
 
-          <form onSubmit={handlePasswordAuth} className="mt-6 space-y-4">
-            <div>
-              <label htmlFor="admin-pw" className="block text-xs font-medium text-neutral-700">
-                {setupRequired ? 'New Password' : 'Password'}
-              </label>
-              <input
-                id="admin-pw"
-                type="password"
-                required
-                autoFocus
-                autoComplete={setupRequired ? 'new-password' : 'current-password'}
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder={setupRequired ? 'At least 8 characters' : 'Enter password'}
-                className="mt-1.5 h-11 w-full rounded-lg border border-neutral-200 bg-white px-3.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
-              />
-            </div>
-
-            {setupRequired && (
-              <div>
-                <label htmlFor="admin-pw-confirm" className="block text-xs font-medium text-neutral-700">
-                  Confirm Password
-                </label>
-                <input
-                  id="admin-pw-confirm"
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Repeat password"
-                  className="mt-1.5 h-11 w-full rounded-lg border border-neutral-200 bg-white px-3.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
+          <div className="mt-6 space-y-4">
+            <button
+              type="button"
+              disabled={authSubmitting}
+              onClick={() => void handleGoogleAuth()}
+              className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
                 />
-              </div>
-            )}
+              </svg>
+              {authSubmitting ? 'Signing in...' : 'Sign in with Google'}
+            </button>
 
             {authError && (
               <div role="alert" className="space-y-2 rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2.5 text-xs font-medium text-neutral-900">
@@ -939,24 +945,51 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     rel="noreferrer"
                     className="inline-block underline underline-offset-2 hover:text-neutral-700"
                   >
-                    Open Firebase Console → Enable Email/Password
+                    Open Firebase Console → Authentication
                   </a>
                 )}
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={authSubmitting}
-              className="h-11 w-full rounded-lg bg-neutral-950 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
-            >
-              {authSubmitting
-                ? 'Please wait...'
-                : setupRequired
-                ? 'Save Password & Enter'
-                : 'Sign In'}
-            </button>
-          </form>
+            {!setupRequired && (
+              <div className="border-t border-neutral-200 pt-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordLogin((v) => !v)}
+                  className="text-xs font-medium text-neutral-500 hover:text-neutral-950"
+                >
+                  {showPasswordLogin ? 'Hide password login' : 'Or sign in with admin password'}
+                </button>
+              </div>
+            )}
+
+            {!setupRequired && showPasswordLogin && (
+              <form onSubmit={handlePasswordAuth} className="space-y-3 pt-1">
+                <div>
+                  <label htmlFor="admin-pw" className="block text-xs font-medium text-neutral-700">
+                    Password
+                  </label>
+                  <input
+                    id="admin-pw"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Enter password"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none focus:ring-2 focus:ring-neutral-950/10"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="h-10 w-full rounded-lg border border-neutral-300 bg-white text-xs font-medium text-neutral-950 transition-colors hover:bg-neutral-50 disabled:opacity-60"
+                >
+                  {authSubmitting ? 'Please wait...' : 'Sign In with Password'}
+                </button>
+              </form>
+            )}
+          </div>
 
           <button
             type="button"
@@ -2026,24 +2059,36 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {/* SECURITY TAB */}
           {activeTab === 'security' && (
             <section className="space-y-5">
-              <form onSubmit={handleChangePassword} className="max-w-md space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Change Admin Password</h2>
-                <p className="text-xs text-neutral-500">
-                  Your password is stored permanently in the cloud and works across every phone and browser.
+              <div className="max-w-md space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Admin Account</h2>
+                <p className="text-xs leading-relaxed text-neutral-600">
+                  Signed in via Firebase Authentication. Only the verified owner account has access to update this portfolio.
                 </p>
-                <label className="block text-xs font-medium text-neutral-700">
-                  Current Password
-                  <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
-                </label>
-                <label className="block text-xs font-medium text-neutral-700">
-                  New Password
-                  <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" className={inputCls} />
-                </label>
-                <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
-                  <Save className="h-3.5 w-3.5" />
-                  Update Password
-                </button>
-              </form>
+                <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 text-xs font-medium text-neutral-900">
+                  {auth.currentUser?.email || ADMIN_OWNER_EMAIL}
+                </div>
+              </div>
+
+              {auth.currentUser?.providerData?.some((p) => p.providerId === 'password') && (
+                <form onSubmit={handleChangePassword} className="max-w-md space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Change Admin Password</h2>
+                  <p className="text-xs text-neutral-500">
+                    Your password is stored permanently in the cloud and works across every phone and browser.
+                  </p>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Current Password
+                    <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
+                  </label>
+                  <label className="block text-xs font-medium text-neutral-700">
+                    New Password
+                    <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" className={inputCls} />
+                  </label>
+                  <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                    <Save className="h-3.5 w-3.5" />
+                    Update Password
+                  </button>
+                </form>
+              )}
             </section>
           )}
         </main>

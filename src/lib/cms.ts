@@ -2,9 +2,11 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  GoogleAuthProvider,
   reauthenticateWithCredential,
   setPersistence,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updatePassword,
 } from 'firebase/auth';
@@ -29,6 +31,7 @@ import {
 } from 'firebase/firestore';
 import {
   ADMIN_AUTH_KEY,
+  ADMIN_OWNER_EMAIL,
   auth,
   db,
   handleFirestoreError,
@@ -147,7 +150,14 @@ export async function checkAdminLockStatus(): Promise<{ exists: boolean; ownerUi
   return { exists: true, ownerUid };
 }
 
-export async function isUidAuthorizedAdmin(uid: string): Promise<boolean> {
+export async function isUidAuthorizedAdmin(
+  uid: string,
+  email?: string | null,
+  emailVerified?: boolean
+): Promise<boolean> {
+  if (email && emailVerified && email.toLowerCase() === ADMIN_OWNER_EMAIL.toLowerCase()) {
+    return true;
+  }
   try {
     const lockSnap = await getDocFromServer(doc(db, 'adminLock', 'owner'));
     if (lockSnap.exists() && String(lockSnap.data()?.ownerUid || '') === uid) {
@@ -288,10 +298,34 @@ export async function claimAdminOwnerOnce(password: string): Promise<void> {
   await seedFirestoreOnceIfEmpty();
 }
 
+export async function signInWithGoogleAdmin(): Promise<void> {
+  await testConnection();
+  await setPersistence(auth, browserLocalPersistence);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  const allowed = await isUidAuthorizedAdmin(
+    cred.user.uid,
+    cred.user.email,
+    cred.user.emailVerified
+  );
+  if (!allowed) {
+    await signOut(auth);
+    throw new Error(
+      `Access denied for ${cred.user.email || 'this account'}. Please sign in with ${ADMIN_OWNER_EMAIL}.`
+    );
+  }
+  await seedFirestoreOnceIfEmpty();
+}
+
 export async function signInAdmin(password: string): Promise<void> {
   await setPersistence(auth, browserLocalPersistence);
   const cred = await signInWithEmailAndPassword(auth, ADMIN_AUTH_KEY, password);
-  const allowed = await isUidAuthorizedAdmin(cred.user.uid);
+  const allowed = await isUidAuthorizedAdmin(
+    cred.user.uid,
+    cred.user.email,
+    cred.user.emailVerified
+  );
   if (!allowed) {
     await signOut(auth);
     throw new Error('This account does not have admin access.');
