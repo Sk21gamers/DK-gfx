@@ -1,16 +1,24 @@
-import type { FaqItem, PortfolioItem, ServiceItem, SiteConfig } from '../types';
+import type { FaqItem, FooterStyle, PortfolioItem, RowDirection, SectionId, ServiceItem, SiteConfig, TestimonialItem } from '../types';
 
-export const DEFAULT_CATEGORIES = ['Gaming', '3D', 'Redesign'];
+export const DEFAULT_CATEGORIES = ['Selected', 'Featured', 'Recent'];
+export const DEFAULT_SECTION_ORDER: SectionId[] = ['work', 'about', 'testimonials'];
+
+export const DK_LOGO_URL = '/assets/aistudio/Picsart_26-12-25_18-11-57-624_9c7d718c.png';
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
   brandName: 'DK GFX',
   designerName: 'Devansh Kapoor',
   instagramHandle: '@dk_gfxx',
   instagramUrl: 'https://instagram.com/dk_gfxx',
+  contactEmail: '77pky0398reco@gmail.com',
+  contactPhone: '',
   navWorkLabel: 'Work',
+  navAboutLabel: 'About',
+  navTestimonialsLabel: 'Testimonials',
   navServicesLabel: 'Services',
   navFaqLabel: 'FAQ',
   navCtaLabel: 'Start a Project',
+  showHero: true,
   heroBadge: 'Turning Ideas Into Visuals',
   heroTitleLine1: 'Thumbnails that get clicked,',
   heroTitleLine2: 'not scrolled past',
@@ -18,83 +26,184 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   heroTitleAccent: 'clicked',
   heroTitleAfter: ', not scrolled past',
   heroDescription:
-    "I'm Devansh Kapoor — thumbnail designer helping creators turn viewers into clicks with bold, clean, high-CTR designs.",
-  heroPrimaryCta: 'Start a Project',
-  heroSecondaryCta: 'View My Work',
+    "I'm Devansh Kapoor — designing clean, scroll-stopping YouTube thumbnails built for clarity and impact.",
+  heroPrimaryCta: 'View My Work',
+  heroSecondaryCta: 'About Me',
   heroScrollHint: 'Scroll to explore work',
-  showStats: true,
+  showStats: false,
   stats: [
-    { value: '200+', label: 'Happy Clients' },
-    { value: '1M+', label: 'Views Generated' },
-    { value: '3D', label: 'Minecraft · GTA · BGMI' },
+    { value: '', label: '' },
+    { value: '', label: '' },
+    { value: '', label: '' },
   ],
   categories: [...DEFAULT_CATEGORIES],
-  workEyebrow: 'Portfolio Showcase',
+  showWork: true,
+  workIndexLabel: '01',
+  workEyebrow: 'Portfolio',
   workHeading: 'My Recent Work',
-  workSubtitle: 'High-CTR YouTube thumbnails designed to stand out in crowded feeds.',
-  workHint: 'Scroll to glide rows · Drag or swipe · Click any thumbnail to preview full size.',
-  marqueeSpeed: 36,
+  workSubtitle: 'Selected thumbnails crafted for clarity, contrast, and first-glance impact.',
+  workHint: 'Drag · Swipe · Click to preview',
+  marqueeSpeed: 96,
+  row1Direction: 'left',
+  row2Direction: 'right',
+  row3Direction: 'left',
+  pauseOnHover: true,
   scrollParallaxEnabled: true,
-  resultsEyebrow: 'Performance',
-  resultsHeading: 'Before vs After',
-  resultsSubtitle: "Design is not just about looks. It's about measurable click-through performance.",
+  scrollParallaxStrength: 0.34,
+  heroParallaxEnabled: true,
+  revealAnimationsEnabled: true,
+  smoothScrollEnabled: true,
+  sectionOrder: [...DEFAULT_SECTION_ORDER],
+  showAbout: true,
+  aboutIndexLabel: '02',
+  aboutEyebrow: 'About',
+  aboutHeading: 'About Me',
+  aboutLogoUrl: DK_LOGO_URL,
+  aboutBody:
+    "I'm Devansh Kapoor, the designer behind DK GFX. I focus on clean, sharp, high-contrast YouTube thumbnails that capture attention at first glance without clutter.\n\nEvery frame is built around strong composition, clear hierarchy, and quick turnaround so creators can publish confidently and consistently.",
+  resultsEyebrow: '',
+  resultsHeading: '',
+  resultsSubtitle: '',
   resultsNote: '',
-  resultsBeforeLabel: 'Before',
-  resultsBeforeCtr: '2.1%',
-  resultsBeforeViews: '12K',
-  resultsAfterLabel: 'After DK GFX',
-  resultsAfterCtr: '8.4%',
-  resultsAfterViews: '1M+',
-  showServices: true,
+  resultsBeforeLabel: '',
+  resultsBeforeCtr: '',
+  resultsBeforeViews: '',
+  resultsAfterLabel: '',
+  resultsAfterCtr: '',
+  resultsAfterViews: '',
+  showServices: false,
   servicesEyebrow: 'Services',
   servicesHeading: 'What I Offer',
-  servicesSubtitle: 'Focused thumbnail packages tailored for growing YouTube creators.',
-  serviceCtaLabel: 'Select service',
+  servicesSubtitle: '',
+  serviceCtaLabel: 'Select',
+  showTestimonials: true,
+  testimonialsIndexLabel: '03',
   testimonialsEyebrow: 'Reviews',
-  testimonialsHeading: 'What Clients Say',
+  testimonialsHeading: 'Testimonials',
   testimonialsSubtitle: '',
-  showFaq: true,
+  showFaq: false,
   faqEyebrow: 'FAQ',
   faqHeading: 'Frequently Asked Questions',
-  faqSubtitle: 'Clear answers before we start your next project.',
-  showOrder: true,
-  orderEyebrow: 'Start a Project',
+  faqSubtitle: '',
+  showOrder: false,
+  orderEyebrow: 'Contact',
   orderHeading: "Let's Work Together",
-  orderSubtitle: 'Share your contact and service choice and I will get back to you quickly.',
+  orderSubtitle: '',
   orderNameLabel: 'Full Name',
   orderNamePlaceholder: 'Your name',
-  orderContactLabel: 'Instagram ID / WhatsApp Number',
-  orderContactPlaceholder: '@username or +91 ...',
-  orderServiceLabel: 'Service',
-  orderButtonText: 'Order Bhejo',
-  footerTagline: 'YouTube Thumbnail Design & Visual Identity',
+  orderContactLabel: 'Instagram ID',
+  orderContactPlaceholder: '@username',
+  orderServiceLabel: 'Project',
+  orderButtonText: 'Send Request',
+  showFooter: true,
+  showFooterInstagram: true,
+  showFooterEmail: true,
+  showFooterPhone: false,
+  showFooterWhatsApp: true,
+  footerStyle: 'royal-amber',
+  whatsappUrl: 'https://wa.me/918368455167',
+  footerAvailability: 'Available for freelance',
+  footerCtaHeading: "LET'S WORK TOGETHER",
+  footerCtaSubtitle: 'Got an idea? I can help you design it — simple, clean, and ready to launch.',
+  footerCtaButtonLabel: 'Contact',
+  footerCtaHref: '',
+  footerTagline: 'YouTube Thumbnail Design',
   footerCopyright: 'All rights reserved.',
-  footerBackToTopLabel: 'Back to top',
+  footerBackToTopLabel: '',
 };
 
+export const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
+  {
+    id: 'test-1',
+    client_name: 'Aish',
+    client_role: 'YouTube Creator',
+    rating: 5,
+    review_text:
+      'I use his thumbnails on every upload now — it saves me time and keeps every video sharp.',
+    avatar_url: '',
+    is_sample: 1,
+    sort_order: 1,
+  },
+  {
+    id: 'test-2',
+    client_name: 'Anchit',
+    client_role: 'Content Creator',
+    rating: 5,
+    review_text:
+      'These thumbnails helped my videos get noticed and stand out much faster on the feed.',
+    avatar_url: '',
+    is_sample: 1,
+    sort_order: 2,
+  },
+  {
+    id: 'test-3',
+    client_name: 'Krupa',
+    client_role: 'YouTube Creator',
+    rating: 5,
+    review_text:
+      'High-quality, bold, and clickable — exactly what YouTube needs.',
+    avatar_url: '',
+    is_sample: 1,
+    sort_order: 3,
+  },
+  {
+    id: 'test-4',
+    client_name: 'Khyati',
+    client_role: 'YouTube Creator',
+    rating: 5,
+    review_text:
+      'Super clean designs with clear communication. The workflow is smooth and professional.',
+    avatar_url: '',
+    is_sample: 1,
+    sort_order: 4,
+  },
+  {
+    id: 'test-5',
+    client_name: 'Harsha',
+    client_role: 'YouTube Creator',
+    rating: 5,
+    review_text:
+      'These thumbnails completely upgraded my channel look — way cleaner and more consistent.',
+    avatar_url: '',
+    is_sample: 1,
+    sort_order: 5,
+  },
+  {
+    id: 'test-6',
+    client_name: 'Uddeshya',
+    client_role: 'Content Creator',
+    rating: 5,
+    review_text:
+      'The designs are insanely eye-catching. My videos finally stand out in a crowded feed.',
+    avatar_url: '',
+    is_sample: 1,
+    sort_order: 6,
+  },
+];
+
 export const DEFAULT_PORTFOLIO_ITEMS: PortfolioItem[] = [
-  { id: 'drive-01', title: 'Krupa Watchparty Special', category: 'Gaming', row_group: 1, image_url: '/uploads/drive/10cxdsQ2_A_JgAmUuxrxuG283O_uWyonI.jpg', sort_order: 1 },
-  { id: 'drive-02', title: 'Aish General Thumbnail II', category: 'Gaming', row_group: 2, image_url: '/uploads/drive/14lzeTOuJOPq1VrGvNSJjn8iUAbQwv9CB.jpg', sort_order: 2 },
-  { id: 'drive-03', title: 'Khyati Thumbnail #1', category: '3D', row_group: 3, image_url: '/uploads/drive/19N8A92VHnT-oed41lNXQxQ0Zs3G-LVca.jpg', sort_order: 3 },
-  { id: 'drive-04', title: '3D Action Showcase III', category: '3D', row_group: 1, image_url: '/uploads/drive/19RcE0uQeS8pnLaC0qAAuumx6ShhhNXE-.jpg', sort_order: 4 },
-  { id: 'drive-05', title: 'Anchit Phantom Blade', category: 'Gaming', row_group: 2, image_url: '/uploads/drive/1BL2ZIRGFajuYgffp_J7Z6h39t5E_kwu2.jpg', sort_order: 5 },
-  { id: 'drive-06', title: 'Khyati New Update 4.7', category: 'Redesign', row_group: 3, image_url: '/uploads/drive/1BSxgiiRfbmf6543Rymqj2jeyLZTqtaY5.jpg', sort_order: 6 },
-  { id: 'drive-07', title: 'Aish Crate Opening', category: 'Gaming', row_group: 1, image_url: '/uploads/drive/1BekySQd8HMN6zzWPZRiFTkI8ImEqDmEM.jpg', sort_order: 7 },
-  { id: 'drive-08', title: 'Aish General Thumbnail I', category: '3D', row_group: 2, image_url: '/uploads/drive/1CQCcYc4ke1B4s0Ze0W6kaY-ET9Ymeqvq.jpg', sort_order: 8 },
-  { id: 'drive-09', title: 'Uddeshya Onimusha', category: 'Gaming', row_group: 3, image_url: '/uploads/drive/1Iymwtap5JMCOt8QzaRk_9a83EvC1DLwL.jpg', sort_order: 9 },
-  { id: 'drive-10', title: 'DK GFX Master Composition', category: '3D', row_group: 1, image_url: '/uploads/drive/1MC1tc2ufdpTeA6TaOwqWPusdjJFXGVA9.jpg', sort_order: 10 },
-  { id: 'drive-11', title: '3D Action Showcase II', category: '3D', row_group: 2, image_url: '/uploads/drive/1O25kvgsJWn7XNkeZ7iGubynSLc1fBDwB.jpg', sort_order: 11 },
-  { id: 'drive-12', title: 'Harsha Valo Radiant', category: 'Gaming', row_group: 3, image_url: '/uploads/drive/1O4qfUOZ4Avkuf3VMB9d1ALGOfUjlOvX-.jpg', sort_order: 12 },
-  { id: 'drive-13', title: '3D Action Showcase VI', category: 'Gaming', row_group: 1, image_url: '/uploads/drive/1P2VR0It9EZ3-kkFplw5zElVdOaQY1sgO.jpg', sort_order: 13 },
-  { id: 'drive-14', title: 'Trooper 5th Thumbnail', category: 'Redesign', row_group: 2, image_url: '/uploads/drive/1UyJojW2yNq07FtkrWESobo_PXqUPgJUT.jpg', sort_order: 14 },
-  { id: 'drive-15', title: 'Anchit Stealing Cars GTA VI', category: 'Gaming', row_group: 3, image_url: '/uploads/drive/1Yc6Elgufk5O5UsDHs5wyfBe5Q76vSZ19.jpg', sort_order: 15 },
-  { id: 'drive-16', title: 'Anchit Vice City', category: 'Gaming', row_group: 1, image_url: '/uploads/drive/1f-THMUJnM0QfKjjH1NzkCFwrhhyv_O22.jpg', sort_order: 16 },
-  { id: 'drive-17', title: '3D Action Showcase V', category: '3D', row_group: 2, image_url: '/uploads/drive/1g1aZyd_P3UelQlGxgfMP6VwSFFAAVmup.jpg', sort_order: 17 },
-  { id: 'drive-18', title: '3D Action Showcase I', category: '3D', row_group: 3, image_url: '/uploads/drive/1h22qxiihWBCfpXpvDYeRvJqZhyP_R7-N.jpg', sort_order: 18 },
-  { id: 'drive-19', title: '3D Action Showcase VII', category: 'Redesign', row_group: 1, image_url: '/uploads/drive/1hQdaVVLU82DOJtNZyoOlkRyaQUh2aWI5.jpg', sort_order: 19 },
-  { id: 'drive-20', title: 'Shadow 4.6 Update', category: 'Gaming', row_group: 2, image_url: '/uploads/drive/1ocHbI4BE5vl153wX8IdDr7elBH6nHOwL.jpg', sort_order: 20 },
-  { id: 'drive-21', title: 'Anchit Champion Title', category: '3D', row_group: 3, image_url: '/uploads/drive/1uILlmoqYvrIpYYaUz4GuJpGqw5d50pUo.jpg', sort_order: 21 },
-  { id: 'drive-22', title: '3D Action Showcase IV', category: '3D', row_group: 1, image_url: '/uploads/drive/1vImEkBHxCRMNyT57qNXySsaN7MBMsOdi.jpg', sort_order: 22 },
+  { id: 'drive-01', title: 'Krupa Watchparty Special', category: 'Selected', row_group: 1, image_url: '/uploads/drive/10cxdsQ2_A_JgAmUuxrxuG283O_uWyonI.jpg', sort_order: 1 },
+  { id: 'drive-02', title: 'Aish Thumbnail II', category: 'Selected', row_group: 2, image_url: '/uploads/drive/14lzeTOuJOPq1VrGvNSJjn8iUAbQwv9CB.jpg', sort_order: 2 },
+  { id: 'drive-03', title: 'Khyati Thumbnail #1', category: 'Selected', row_group: 3, image_url: '/uploads/drive/19N8A92VHnT-oed41lNXQxQ0Zs3G-LVca.jpg', sort_order: 3 },
+  { id: 'drive-04', title: 'Selected Showcase III', category: 'Selected', row_group: 1, image_url: '/uploads/drive/19RcE0uQeS8pnLaC0qAAuumx6ShhhNXE-.jpg', sort_order: 4 },
+  { id: 'drive-05', title: 'Anchit Phantom Blade', category: 'Selected', row_group: 2, image_url: '/uploads/drive/1BL2ZIRGFajuYgffp_J7Z6h39t5E_kwu2.jpg', sort_order: 5 },
+  { id: 'drive-06', title: 'Khyati Update 4.7', category: 'Selected', row_group: 3, image_url: '/uploads/drive/1BSxgiiRfbmf6543Rymqj2jeyLZTqtaY5.jpg', sort_order: 6 },
+  { id: 'drive-07', title: 'Aish Crate Opening', category: 'Selected', row_group: 1, image_url: '/uploads/drive/1BekySQd8HMN6zzWPZRiFTkI8ImEqDmEM.jpg', sort_order: 7 },
+  { id: 'drive-08', title: 'Aish Thumbnail I', category: 'Selected', row_group: 2, image_url: '/uploads/drive/1CQCcYc4ke1B4s0Ze0W6kaY-ET9Ymeqvq.jpg', sort_order: 8 },
+  { id: 'drive-09', title: 'Uddeshya Onimusha', category: 'Selected', row_group: 3, image_url: '/uploads/drive/1Iymwtap5JMCOt8QzaRk_9a83EvC1DLwL.jpg', sort_order: 9 },
+  { id: 'drive-10', title: 'DK GFX Composition', category: 'Selected', row_group: 1, image_url: '/uploads/drive/1MC1tc2ufdpTeA6TaOwqWPusdjJFXGVA9.jpg', sort_order: 10 },
+  { id: 'drive-11', title: 'Selected Showcase II', category: 'Selected', row_group: 2, image_url: '/uploads/drive/1O25kvgsJWn7XNkeZ7iGubynSLc1fBDwB.jpg', sort_order: 11 },
+  { id: 'drive-12', title: 'Harsha Radiant', category: 'Selected', row_group: 3, image_url: '/uploads/drive/1O4qfUOZ4Avkuf3VMB9d1ALGOfUjlOvX-.jpg', sort_order: 12 },
+  { id: 'drive-13', title: 'Selected Showcase VI', category: 'Selected', row_group: 1, image_url: '/uploads/drive/1P2VR0It9EZ3-kkFplw5zElVdOaQY1sgO.jpg', sort_order: 13 },
+  { id: 'drive-14', title: 'Trooper Thumbnail V', category: 'Selected', row_group: 2, image_url: '/uploads/drive/1UyJojW2yNq07FtkrWESobo_PXqUPgJUT.jpg', sort_order: 14 },
+  { id: 'drive-15', title: 'Anchit Stealing Cars', category: 'Selected', row_group: 3, image_url: '/uploads/drive/1Yc6Elgufk5O5UsDHs5wyfBe5Q76vSZ19.jpg', sort_order: 15 },
+  { id: 'drive-16', title: 'Anchit Vice City', category: 'Selected', row_group: 1, image_url: '/uploads/drive/1f-THMUJnM0QfKjjH1NzkCFwrhhyv_O22.jpg', sort_order: 16 },
+  { id: 'drive-17', title: 'Selected Showcase V', category: 'Selected', row_group: 2, image_url: '/uploads/drive/1g1aZyd_P3UelQlGxgfMP6VwSFFAAVmup.jpg', sort_order: 17 },
+  { id: 'drive-18', title: 'Selected Showcase I', category: 'Selected', row_group: 3, image_url: '/uploads/drive/1h22qxiihWBCfpXpvDYeRvJqZhyP_R7-N.jpg', sort_order: 18 },
+  { id: 'drive-19', title: 'Selected Showcase VII', category: 'Selected', row_group: 1, image_url: '/uploads/drive/1hQdaVVLU82DOJtNZyoOlkRyaQUh2aWI5.jpg', sort_order: 19 },
+  { id: 'drive-20', title: 'Shadow 4.6 Update', category: 'Selected', row_group: 2, image_url: '/uploads/drive/1ocHbI4BE5vl153wX8IdDr7elBH6nHOwL.jpg', sort_order: 20 },
+  { id: 'drive-21', title: 'Anchit Champion Title', category: 'Selected', row_group: 3, image_url: '/uploads/drive/1uILlmoqYvrIpYYaUz4GuJpGqw5d50pUo.jpg', sort_order: 21 },
+  { id: 'drive-22', title: 'Selected Showcase IV', category: 'Selected', row_group: 1, image_url: '/uploads/drive/1vImEkBHxCRMNyT57qNXySsaN7MBMsOdi.jpg', sort_order: 22 },
 ];
 
 export const DEFAULT_SERVICES: ServiceItem[] = [
@@ -186,9 +295,49 @@ export function normalizeImageUrl(raw: string): string {
   return '';
 }
 
+export function buildWhatsAppUrl(whatsappInput?: string, fallbackPhone?: string): string {
+  const raw = String(whatsappInput || '').trim();
+  if (raw) {
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.toString();
+        }
+      } catch {
+        // Fall through to digits extraction
+      }
+    }
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length >= 7) {
+      return `https://wa.me/${digits}`;
+    }
+  }
+  const phoneDigits = String(fallbackPhone || '').replace(/\D/g, '');
+  if (phoneDigits.length >= 7) {
+    return `https://wa.me/${phoneDigits}`;
+  }
+  return '';
+}
+
 function clampStr(value: unknown, fallback: string, maxLen: number): string {
   const str = typeof value === 'string' ? value.trim() : fallback;
   return str.slice(0, maxLen);
+}
+
+function normalizeDirection(val: unknown, fallback: RowDirection): RowDirection {
+  return val === 'left' || val === 'right' ? val : fallback;
+}
+
+function normalizeSectionOrder(val: unknown): SectionId[] {
+  const valid: SectionId[] = ['work', 'about', 'testimonials'];
+  if (!Array.isArray(val)) return [...DEFAULT_SECTION_ORDER];
+  const filtered = val.filter((x): x is SectionId => valid.includes(x as SectionId));
+  const unique = [...new Set(filtered)];
+  for (const id of valid) {
+    if (!unique.includes(id)) unique.push(id);
+  }
+  return unique;
 }
 
 export function mergeSiteConfig(raw?: Partial<SiteConfig> | null): SiteConfig {
@@ -212,17 +361,67 @@ export function mergeSiteConfig(raw?: Partial<SiteConfig> | null): SiteConfig {
         : DEFAULT_SITE_CONFIG.stats.map((s) => ({ ...s })),
     marqueeSpeed:
       typeof raw.marqueeSpeed === 'number' && Number.isFinite(raw.marqueeSpeed)
-        ? Math.max(10, Math.min(120, raw.marqueeSpeed))
+        ? Math.max(10, Math.min(200, raw.marqueeSpeed))
         : DEFAULT_SITE_CONFIG.marqueeSpeed,
+    row1Direction: normalizeDirection(raw.row1Direction, 'left'),
+    row2Direction: normalizeDirection(raw.row2Direction, 'right'),
+    row3Direction: normalizeDirection(raw.row3Direction, 'left'),
+    pauseOnHover:
+      typeof raw.pauseOnHover === 'boolean' ? raw.pauseOnHover : DEFAULT_SITE_CONFIG.pauseOnHover,
     scrollParallaxEnabled:
       typeof raw.scrollParallaxEnabled === 'boolean'
         ? raw.scrollParallaxEnabled
         : DEFAULT_SITE_CONFIG.scrollParallaxEnabled,
+    scrollParallaxStrength:
+      typeof raw.scrollParallaxStrength === 'number' && Number.isFinite(raw.scrollParallaxStrength)
+        ? Math.max(0, Math.min(1, raw.scrollParallaxStrength))
+        : DEFAULT_SITE_CONFIG.scrollParallaxStrength,
+    heroParallaxEnabled:
+      typeof raw.heroParallaxEnabled === 'boolean'
+        ? raw.heroParallaxEnabled
+        : DEFAULT_SITE_CONFIG.heroParallaxEnabled,
+    revealAnimationsEnabled:
+      typeof raw.revealAnimationsEnabled === 'boolean'
+        ? raw.revealAnimationsEnabled
+        : DEFAULT_SITE_CONFIG.revealAnimationsEnabled,
+    smoothScrollEnabled:
+      typeof raw.smoothScrollEnabled === 'boolean'
+        ? raw.smoothScrollEnabled
+        : DEFAULT_SITE_CONFIG.smoothScrollEnabled,
+    sectionOrder: normalizeSectionOrder(raw.sectionOrder),
+    showHero: typeof raw.showHero === 'boolean' ? raw.showHero : DEFAULT_SITE_CONFIG.showHero,
+    showWork: typeof raw.showWork === 'boolean' ? raw.showWork : DEFAULT_SITE_CONFIG.showWork,
+    showAbout: typeof raw.showAbout === 'boolean' ? raw.showAbout : DEFAULT_SITE_CONFIG.showAbout,
+    showTestimonials:
+      typeof raw.showTestimonials === 'boolean'
+        ? raw.showTestimonials
+        : DEFAULT_SITE_CONFIG.showTestimonials,
     showStats: typeof raw.showStats === 'boolean' ? raw.showStats : DEFAULT_SITE_CONFIG.showStats,
     showServices:
       typeof raw.showServices === 'boolean' ? raw.showServices : DEFAULT_SITE_CONFIG.showServices,
     showFaq: typeof raw.showFaq === 'boolean' ? raw.showFaq : DEFAULT_SITE_CONFIG.showFaq,
     showOrder: typeof raw.showOrder === 'boolean' ? raw.showOrder : DEFAULT_SITE_CONFIG.showOrder,
+    showFooter: typeof raw.showFooter === 'boolean' ? raw.showFooter : DEFAULT_SITE_CONFIG.showFooter,
+    showFooterInstagram:
+      typeof raw.showFooterInstagram === 'boolean'
+        ? raw.showFooterInstagram
+        : DEFAULT_SITE_CONFIG.showFooterInstagram,
+    showFooterEmail:
+      typeof raw.showFooterEmail === 'boolean'
+        ? raw.showFooterEmail
+        : DEFAULT_SITE_CONFIG.showFooterEmail,
+    showFooterPhone:
+      typeof raw.showFooterPhone === 'boolean'
+        ? raw.showFooterPhone
+        : DEFAULT_SITE_CONFIG.showFooterPhone,
+    showFooterWhatsApp:
+      typeof raw.showFooterWhatsApp === 'boolean'
+        ? raw.showFooterWhatsApp
+        : DEFAULT_SITE_CONFIG.showFooterWhatsApp,
+    footerStyle:
+      raw.footerStyle === 'monochrome' || raw.footerStyle === 'royal-amber'
+        ? (raw.footerStyle as FooterStyle)
+        : DEFAULT_SITE_CONFIG.footerStyle,
   };
 }
 
@@ -243,10 +442,15 @@ export function sanitizeSiteConfigForWrite(cfg: SiteConfig) {
     designerName: clampStr(cfg.designerName, 'Devansh Kapoor', 80) || 'Devansh Kapoor',
     instagramHandle: clampStr(cfg.instagramHandle, '', 80),
     instagramUrl: clampStr(cfg.instagramUrl, '', 300),
+    contactEmail: clampStr(cfg.contactEmail, '', 160),
+    contactPhone: clampStr(cfg.contactPhone, '', 40),
     navWorkLabel: clampStr(cfg.navWorkLabel, 'Work', 40),
+    navAboutLabel: clampStr(cfg.navAboutLabel, 'About', 40),
+    navTestimonialsLabel: clampStr(cfg.navTestimonialsLabel, 'Testimonials', 40),
     navServicesLabel: clampStr(cfg.navServicesLabel, 'Services', 40),
     navFaqLabel: clampStr(cfg.navFaqLabel, 'FAQ', 40),
     navCtaLabel: clampStr(cfg.navCtaLabel, 'Start a Project', 60),
+    showHero: Boolean(cfg.showHero),
     heroBadge: clampStr(cfg.heroBadge, '', 120),
     heroTitleBefore: clampStr(cfg.heroTitleBefore, '', 120),
     heroTitleAccent: clampStr(cfg.heroTitleAccent, '', 80),
@@ -260,12 +464,32 @@ export function sanitizeSiteConfigForWrite(cfg: SiteConfig) {
     showStats: Boolean(cfg.showStats),
     stats,
     categories: uniqueCategories,
+    showWork: Boolean(cfg.showWork),
+    workIndexLabel: clampStr(cfg.workIndexLabel, '01', 12),
     workEyebrow: clampStr(cfg.workEyebrow, '', 80),
     workHeading: clampStr(cfg.workHeading, 'My Recent Work', 120),
     workSubtitle: clampStr(cfg.workSubtitle, '', 300),
     workHint: clampStr(cfg.workHint, '', 200),
-    marqueeSpeed: Math.max(10, Math.min(120, Math.round(Number(cfg.marqueeSpeed) || 36))),
+    marqueeSpeed: Math.max(10, Math.min(200, Math.round(Number(cfg.marqueeSpeed) || 96))),
+    row1Direction: normalizeDirection(cfg.row1Direction, 'left'),
+    row2Direction: normalizeDirection(cfg.row2Direction, 'right'),
+    row3Direction: normalizeDirection(cfg.row3Direction, 'left'),
+    pauseOnHover: Boolean(cfg.pauseOnHover),
     scrollParallaxEnabled: Boolean(cfg.scrollParallaxEnabled),
+    scrollParallaxStrength: Math.max(
+      0,
+      Math.min(1, Number.isFinite(Number(cfg.scrollParallaxStrength)) ? Number(cfg.scrollParallaxStrength) : 0.34)
+    ),
+    heroParallaxEnabled: Boolean(cfg.heroParallaxEnabled),
+    revealAnimationsEnabled: Boolean(cfg.revealAnimationsEnabled),
+    smoothScrollEnabled: Boolean(cfg.smoothScrollEnabled),
+    sectionOrder: normalizeSectionOrder(cfg.sectionOrder),
+    showAbout: Boolean(cfg.showAbout),
+    aboutIndexLabel: clampStr(cfg.aboutIndexLabel, '02', 12),
+    aboutEyebrow: clampStr(cfg.aboutEyebrow, 'About', 80),
+    aboutHeading: clampStr(cfg.aboutHeading, 'About Me', 120),
+    aboutLogoUrl: clampStr(cfg.aboutLogoUrl, DK_LOGO_URL, 500),
+    aboutBody: clampStr(cfg.aboutBody, '', 1200),
     resultsEyebrow: clampStr(cfg.resultsEyebrow, '', 80),
     resultsHeading: clampStr(cfg.resultsHeading, '', 120),
     resultsSubtitle: clampStr(cfg.resultsSubtitle, '', 300),
@@ -280,9 +504,11 @@ export function sanitizeSiteConfigForWrite(cfg: SiteConfig) {
     servicesEyebrow: clampStr(cfg.servicesEyebrow, '', 80),
     servicesHeading: clampStr(cfg.servicesHeading, 'What I Offer', 120),
     servicesSubtitle: clampStr(cfg.servicesSubtitle, '', 300),
-    serviceCtaLabel: clampStr(cfg.serviceCtaLabel, 'Select service', 60),
+    serviceCtaLabel: clampStr(cfg.serviceCtaLabel, 'Select', 60),
+    showTestimonials: Boolean(cfg.showTestimonials),
+    testimonialsIndexLabel: clampStr(cfg.testimonialsIndexLabel, '03', 12),
     testimonialsEyebrow: clampStr(cfg.testimonialsEyebrow, '', 80),
-    testimonialsHeading: clampStr(cfg.testimonialsHeading, '', 120),
+    testimonialsHeading: clampStr(cfg.testimonialsHeading, 'Testimonials', 120),
     testimonialsSubtitle: clampStr(cfg.testimonialsSubtitle, '', 300),
     showFaq: Boolean(cfg.showFaq),
     faqEyebrow: clampStr(cfg.faqEyebrow, '', 80),
@@ -294,13 +520,25 @@ export function sanitizeSiteConfigForWrite(cfg: SiteConfig) {
     orderSubtitle: clampStr(cfg.orderSubtitle, '', 300),
     orderNameLabel: clampStr(cfg.orderNameLabel, 'Full Name', 60),
     orderNamePlaceholder: clampStr(cfg.orderNamePlaceholder, 'Your name', 100),
-    orderContactLabel: clampStr(cfg.orderContactLabel, 'Instagram ID / WhatsApp Number', 80),
-    orderContactPlaceholder: clampStr(cfg.orderContactPlaceholder, '@username or +91 ...', 100),
-    orderServiceLabel: clampStr(cfg.orderServiceLabel, 'Service', 60),
-    orderButtonText: clampStr(cfg.orderButtonText, 'Order Bhejo', 60),
+    orderContactLabel: clampStr(cfg.orderContactLabel, 'Instagram ID', 80),
+    orderContactPlaceholder: clampStr(cfg.orderContactPlaceholder, '@username', 100),
+    orderServiceLabel: clampStr(cfg.orderServiceLabel, 'Project', 60),
+    orderButtonText: clampStr(cfg.orderButtonText, 'Send Request', 60),
+    showFooter: Boolean(cfg.showFooter),
+    showFooterInstagram: Boolean(cfg.showFooterInstagram),
+    showFooterEmail: Boolean(cfg.showFooterEmail),
+    showFooterPhone: Boolean(cfg.showFooterPhone),
+    showFooterWhatsApp: Boolean(cfg.showFooterWhatsApp),
+    footerStyle: cfg.footerStyle === 'monochrome' ? 'monochrome' : 'royal-amber',
+    whatsappUrl: clampStr(cfg.whatsappUrl, '', 300),
+    footerAvailability: clampStr(cfg.footerAvailability, 'Available for freelance', 80),
+    footerCtaHeading: clampStr(cfg.footerCtaHeading, "LET'S WORK TOGETHER", 120),
+    footerCtaSubtitle: clampStr(cfg.footerCtaSubtitle, '', 260),
+    footerCtaButtonLabel: clampStr(cfg.footerCtaButtonLabel, 'Contact', 60),
+    footerCtaHref: clampStr(cfg.footerCtaHref, '', 300),
     footerTagline: clampStr(cfg.footerTagline, '', 200),
     footerCopyright: clampStr(cfg.footerCopyright, 'All rights reserved.', 120),
-    footerBackToTopLabel: clampStr(cfg.footerBackToTopLabel, 'Back to top', 40),
+    footerBackToTopLabel: clampStr(cfg.footerBackToTopLabel, '', 40),
   };
 }
 

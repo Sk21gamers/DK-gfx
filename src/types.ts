@@ -3,15 +3,24 @@ export interface StatItem {
   label: string;
 }
 
+export type SectionId = 'work' | 'about' | 'testimonials';
+export type RowDirection = 'left' | 'right';
+export type FooterStyle = 'royal-amber' | 'monochrome';
+
 export interface SiteConfig {
   brandName: string;
   designerName: string;
   instagramHandle: string;
   instagramUrl: string;
+  contactEmail: string;
+  contactPhone: string;
   navWorkLabel: string;
+  navAboutLabel: string;
+  navTestimonialsLabel: string;
   navServicesLabel: string;
   navFaqLabel: string;
   navCtaLabel: string;
+  showHero: boolean;
   heroBadge: string;
   heroTitleLine1: string;
   heroTitleLine2: string;
@@ -25,12 +34,29 @@ export interface SiteConfig {
   showStats: boolean;
   stats: StatItem[];
   categories: string[];
+  showWork: boolean;
+  workIndexLabel: string;
   workEyebrow: string;
   workHeading: string;
   workSubtitle: string;
   workHint: string;
   marqueeSpeed: number;
+  row1Direction: RowDirection;
+  row2Direction: RowDirection;
+  row3Direction: RowDirection;
+  pauseOnHover: boolean;
   scrollParallaxEnabled: boolean;
+  scrollParallaxStrength: number;
+  heroParallaxEnabled: boolean;
+  revealAnimationsEnabled: boolean;
+  smoothScrollEnabled: boolean;
+  sectionOrder: SectionId[];
+  showAbout: boolean;
+  aboutIndexLabel: string;
+  aboutEyebrow: string;
+  aboutHeading: string;
+  aboutLogoUrl: string;
+  aboutBody: string;
   resultsEyebrow: string;
   resultsHeading: string;
   resultsSubtitle: string;
@@ -46,6 +72,8 @@ export interface SiteConfig {
   servicesHeading: string;
   servicesSubtitle: string;
   serviceCtaLabel: string;
+  showTestimonials: boolean;
+  testimonialsIndexLabel: string;
   testimonialsEyebrow: string;
   testimonialsHeading: string;
   testimonialsSubtitle: string;
@@ -63,6 +91,18 @@ export interface SiteConfig {
   orderContactPlaceholder: string;
   orderServiceLabel: string;
   orderButtonText: string;
+  showFooter: boolean;
+  showFooterInstagram: boolean;
+  showFooterEmail: boolean;
+  showFooterPhone: boolean;
+  showFooterWhatsApp: boolean;
+  footerStyle: FooterStyle;
+  whatsappUrl: string;
+  footerAvailability: string;
+  footerCtaHeading: string;
+  footerCtaSubtitle: string;
+  footerCtaButtonLabel: string;
+  footerCtaHref: string;
   footerTagline: string;
   footerCopyright: string;
   footerBackToTopLabel: string;
@@ -97,6 +137,17 @@ export interface FaqItem {
   sort_order: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface TestimonialItem {
+  id: string;
+  client_name: string;
+  client_role: string;
+  rating: number;
+  review_text: string;
+  avatar_url: string;
+  is_sample: number;
+  sort_order: number;
 }
 
 export interface OrderItem {

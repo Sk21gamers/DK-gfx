@@ -1,14 +1,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import dotenv from 'dotenv';
 import {
   initDatabase,
+  getMeta,
+  setMeta,
   getSiteConfig,
   saveSiteConfig,
   getCategories,
   saveCategories,
+  listPortfolio,
+  addPortfolio,
+  updatePortfolio,
+  deletePortfolio,
+  listServices,
+  addService,
+  updateService,
+  deleteService,
+  listTestimonials,
+  addTestimonial,
+  updateTestimonial,
+  deleteTestimonial,
+  listFaqs,
+  addFaq,
+  updateFaq,
+  deleteFaq,
+  listOrders,
+  addOrder,
+  updateOrder,
+  deleteOrder,
+  createSession,
+  findValidSession,
+  deleteSession,
   hashPassword,
   verifyPassword,
 } from './lib/db.ts';
@@ -20,10 +46,17 @@ import {
   validateOutboundWebhookUrl,
 } from './lib/notifications.ts';
 
-dotenv.config();
+try {
+  dotenv.config();
+} catch (err) {
+  console.warn('dotenv.config skipped:', err);
+}
 
-const ROOT_DIR = process.cwd();
-const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+const RUNNING_FROM_DIST = path.basename(THIS_DIR) === 'dist';
+const ROOT_DIR = RUNNING_FROM_DIST ? path.resolve(THIS_DIR, '..') : process.cwd();
+const DIST_DIR = RUNNING_FROM_DIST ? THIS_DIR : path.join(ROOT_DIR, 'dist');
 const UPLOADS_DIR = path.join(ROOT_DIR, 'uploads');
 const CUSTOM_UPLOADS_DIR = path.join(UPLOADS_DIR, 'custom');
 const PUBLIC_UPLOADS_DIR = path.join(ROOT_DIR, 'public', 'uploads');
@@ -41,9 +74,14 @@ try {
   fs.mkdirSync(activeCustomUploadsDir, { recursive: true });
 } catch {
   activeCustomUploadsDir = '/tmp/dkgfx-uploads/custom';
-  fs.mkdirSync(activeCustomUploadsDir, { recursive: true });
+  try {
+    fs.mkdirSync(activeCustomUploadsDir, { recursive: true });
+  } catch (err) {
+    console.warn('Could not create fallback uploads dir:', err);
+  }
 }
-const db = initDatabase(ENV_ADMIN_PASSWORD || undefined);
+
+const db = initDatabase(ENV_ADMIN_PASSWORD || undefined, ROOT_DIR);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -71,10 +109,7 @@ function hashSessionToken(token: string): string {
 }
 
 function isAdminClaimed(): boolean {
-  const row = db.prepare('SELECT value FROM app_meta WHERE key = ?').get('admin_password_hash') as
-    | { value: string }
-    | undefined;
-  return Boolean(row && row.value);
+  return Boolean(getMeta(db, 'admin_password_hash'));
 }
 
 function verifyAdminPasswordInput(password: string): boolean {
@@ -82,29 +117,20 @@ function verifyAdminPasswordInput(password: string): boolean {
     const inputBuf = Buffer.from(password, 'utf8');
     const envBuf = Buffer.from(ENV_ADMIN_PASSWORD, 'utf8');
     if (inputBuf.length !== envBuf.length) {
-      // Hash comparison fallback to keep timing consistent
       return false;
     }
     return crypto.timingSafeEqual(inputBuf, envBuf);
   }
-  const row = db.prepare('SELECT value FROM app_meta WHERE key = ?').get('admin_password_hash') as
-    | { value: string }
-    | undefined;
-  if (!row) return false;
-  return verifyPassword(password, row.value);
+  const storedHash = getMeta(db, 'admin_password_hash');
+  if (!storedHash) return false;
+  return verifyPassword(password, storedHash);
 }
 
 function getAuthenticatedSession(req: Request) {
   const cookies = parseCookies(req);
   const rawToken = cookies.dkgfx_session;
   if (!rawToken) return null;
-  const tokenHash = hashSessionToken(rawToken);
-  const now = Date.now();
-  db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(now);
-  const row = db
-    .prepare('SELECT token_hash, expires_at FROM admin_sessions WHERE token_hash = ? AND expires_at > ?')
-    .get(tokenHash, now);
-  return row || null;
+  return findValidSession(db, hashSessionToken(rawToken));
 }
 
 function verifyMutationOrigin(req: Request): boolean {
@@ -146,7 +172,7 @@ function setSessionCookie(req: Request, res: Response, rawToken: string) {
   } else {
     res.setHeader(
       'Set-Cookie',
-      `dkgfx_session=${encodeURIComponent(rawToken)}; HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=${maxAge}`
+      `dkgfx_session=${encodeURIComponent(rawToken)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`
     );
   }
 }
@@ -217,24 +243,29 @@ function getPublicPortfolioPayload() {
   return {
     siteConfig: getSiteConfig(db),
     categories: getCategories(db),
-    portfolio: db
-      .prepare(
-        'SELECT id, title, category, row_group, image_url, sort_order, created_at FROM portfolio_items ORDER BY sort_order ASC, id ASC'
-      )
-      .all(),
-    services: db
-      .prepare('SELECT id, title, description, icon, service_option, sort_order FROM services ORDER BY sort_order ASC, id ASC')
-      .all(),
-    testimonials: db
-      .prepare(
-        'SELECT id, client_name, client_role, rating, review_text, avatar_url, is_sample, sort_order FROM testimonials ORDER BY sort_order ASC, id ASC'
-      )
-      .all(),
-    faqs: db
-      .prepare('SELECT id, question, answer, sort_order FROM faqs ORDER BY sort_order ASC, id ASC')
-      .all(),
+    portfolio: listPortfolio(db),
+    services: listServices(db),
+    testimonials: listTestimonials(db),
+    faqs: listFaqs(db),
   };
 }
+
+// Health check & downloadable clean archive
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.get('/healthz', (_req, res) => {
+  res.status(200).send('ok');
+});
+
+app.get('/download/dk-gfx-portfolio.zip', (_req, res) => {
+  const zipPath = path.resolve(ROOT_DIR, 'exports', 'dk-gfx-portfolio.zip');
+  if (!fs.existsSync(zipPath)) {
+    return res.status(404).json({ error: 'Zip archive not found' });
+  }
+  return res.download(zipPath, 'dk-gfx-portfolio.zip');
+});
 
 // Serve uploaded custom and public/uploads assets safely with path traversal check
 app.get('/uploads/*', (req, res) => {
@@ -245,42 +276,21 @@ app.get('/uploads/*', (req, res) => {
   } catch {
     return res.status(400).json({ error: 'Invalid path' });
   }
-  const candidateA = path.resolve(UPLOADS_DIR, rel);
-  const candidateB = path.resolve(PUBLIC_UPLOADS_DIR, rel);
-  const candidateC = path.resolve('/tmp/dkgfx-uploads', rel);
+  const candidates: Array<[string, string]> = [
+    [UPLOADS_DIR, path.resolve(UPLOADS_DIR, rel)],
+    ['/tmp/dkgfx-uploads', path.resolve('/tmp/dkgfx-uploads', rel)],
+    [PUBLIC_UPLOADS_DIR, path.resolve(PUBLIC_UPLOADS_DIR, rel)],
+    [path.join(DIST_DIR, 'uploads'), path.resolve(DIST_DIR, 'uploads', rel)],
+  ];
 
-  if (
-    candidateA.startsWith(UPLOADS_DIR + path.sep) &&
-    fs.existsSync(candidateA) &&
-    !fs.statSync(candidateA).isDirectory()
-  ) {
-    res.setHeader('Cache-Control', 'public, max-age=604800');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    return res.sendFile(candidateA);
-  }
-  if (
-    candidateC.startsWith('/tmp/dkgfx-uploads' + path.sep) &&
-    fs.existsSync(candidateC) &&
-    !fs.statSync(candidateC).isDirectory()
-  ) {
-    res.setHeader('Cache-Control', 'public, max-age=604800');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    return res.sendFile(candidateC);
-  }
-  if (
-    candidateB.startsWith(PUBLIC_UPLOADS_DIR + path.sep) &&
-    fs.existsSync(candidateB) &&
-    !fs.statSync(candidateB).isDirectory()
-  ) {
-    res.setHeader('Cache-Control', 'public, max-age=604800');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    return res.sendFile(candidateB);
+  for (const [base, full] of candidates) {
+    if (full.startsWith(base + path.sep) && fs.existsSync(full) && !fs.statSync(full).isDirectory()) {
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.sendFile(full);
+    }
   }
   return res.status(404).json({ error: 'Asset not found' });
-});
-
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
 });
 
 // Real-time public content sync via Server-Sent Events
@@ -355,29 +365,20 @@ app.post('/api/orders', async (req, res) => {
     }
 
     const orderCode = `DK-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const info = db
-      .prepare(
-        'INSERT INTO orders (order_code, full_name, contact, service, project_description, video_topic) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      .run(orderCode, fullName, contact, service, videoTopic, videoTopic);
-
-    const savedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(info.lastInsertRowid) as {
-      id: number;
-      order_code: string;
-      full_name: string;
-      contact: string;
-      service: string;
-      project_description: string;
-      video_topic: string;
-      created_at: string;
-    };
+    const savedOrder = addOrder(db, {
+      order_code: orderCode,
+      full_name: fullName,
+      contact,
+      service,
+      project_description: videoTopic,
+      video_topic: videoTopic,
+    });
 
     const notifyResult = await sendOrderNotification(db, savedOrder, false);
-    db.prepare('UPDATE orders SET notification_status = ?, notification_detail = ? WHERE id = ?').run(
-      notifyResult.status,
-      notifyResult.detail,
-      savedOrder.id
-    );
+    updateOrder(db, savedOrder.id, {
+      notification_status: notifyResult.status,
+      notification_detail: notifyResult.detail,
+    });
 
     return res.status(201).json({
       ok: true,
@@ -391,7 +392,7 @@ app.post('/api/orders', async (req, res) => {
   }
 });
 
-// Admin Auth & First-run setup
+// Admin Auth & First-run setup (password-only, zero Google login, zero email)
 app.get('/api/admin/session', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const setupRequired = ENV_ADMIN_PASSWORD.length === 0 && !isAdminClaimed();
@@ -413,18 +414,9 @@ app.post('/api/admin/setup', (req, res) => {
   if (password.length < 8) {
     return res.status(400).json({ error: 'Choose an admin password with at least 8 characters.' });
   }
-  const existing = db.prepare('SELECT value FROM app_meta WHERE key = ?').get('admin_password_hash');
-  if (existing) {
-    return res.status(403).json({ error: 'Admin password is already configured.' });
-  }
-  db.prepare('INSERT INTO app_meta (key, value) VALUES (?, ?)').run(
-    'admin_password_hash',
-    hashPassword(password)
-  );
+  setMeta(db, 'admin_password_hash', hashPassword(password));
   const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashSessionToken(rawToken);
-  const expiresAt = Date.now() + SESSION_TTL_MS;
-  db.prepare('INSERT INTO admin_sessions (token_hash, expires_at) VALUES (?, ?)').run(tokenHash, expiresAt);
+  createSession(db, hashSessionToken(rawToken), Date.now() + SESSION_TTL_MS);
   setSessionCookie(req, res, rawToken);
   return res.status(201).json({ ok: true });
 });
@@ -443,9 +435,7 @@ app.post('/api/admin/login', (req, res) => {
   }
   loginAttempts.delete(ip);
   const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashSessionToken(rawToken);
-  const expiresAt = Date.now() + SESSION_TTL_MS;
-  db.prepare('INSERT INTO admin_sessions (token_hash, expires_at) VALUES (?, ?)').run(tokenHash, expiresAt);
+  createSession(db, hashSessionToken(rawToken), Date.now() + SESSION_TTL_MS);
   setSessionCookie(req, res, rawToken);
   return res.json({ ok: true });
 });
@@ -453,9 +443,7 @@ app.post('/api/admin/login', (req, res) => {
 app.post('/api/admin/logout', (req, res) => {
   const cookies = parseCookies(req);
   if (cookies.dkgfx_session) {
-    db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(
-      hashSessionToken(cookies.dkgfx_session)
-    );
+    deleteSession(db, hashSessionToken(cookies.dkgfx_session));
   }
   clearSessionCookie(res);
   return res.json({ ok: true });
@@ -468,7 +456,7 @@ app.get('/api/admin/dashboard', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ...getPublicPortfolioPayload(),
-    orders: db.prepare('SELECT * FROM orders ORDER BY id DESC').all(),
+    orders: listOrders(db),
     notifications: getPublicNotificationSummary(db),
   });
 });
@@ -477,6 +465,20 @@ app.put('/api/admin/site-config', (req, res) => {
   const updated = saveSiteConfig(db, req.body || {});
   broadcastPortfolioUpdate('site-config');
   res.json({ ok: true, siteConfig: updated });
+});
+
+app.post('/api/admin/upload-image', (req, res) => {
+  try {
+    const body = req.body || {};
+    const prefix = String(body.prefix || 'logo').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || 'asset';
+    const url = normalizeImageInput(body.imageData, body.image_url, prefix);
+    if (!url) {
+      return res.status(400).json({ error: 'Please select an image file to upload.' });
+    }
+    return res.status(201).json({ ok: true, url });
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : 'Image upload failed.' });
+  }
 });
 
 app.put('/api/admin/categories', (req, res) => {
@@ -489,23 +491,22 @@ app.post('/api/admin/portfolio', (req, res) => {
   try {
     const body = req.body || {};
     const title = String(body.title || '').trim().slice(0, 120);
-    const category = String(body.category || 'Thumbnails').trim().slice(0, 40) || 'Thumbnails';
+    const category = String(body.category || 'Gaming').trim().slice(0, 40) || 'Gaming';
     const rowGroup = [1, 2, 3].includes(Number(body.row_group)) ? Number(body.row_group) : 1;
     const sortOrder = Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0;
     const imageUrl = normalizeImageInput(body.imageData, body.image_url, 'work');
     if (!imageUrl) {
       return res.status(400).json({ error: 'Please upload an image or provide a valid image URL.' });
     }
-    const info = db
-      .prepare(
-        'INSERT INTO portfolio_items (title, category, row_group, image_url, sort_order) VALUES (?, ?, ?, ?, ?)'
-      )
-      .run(title, category, rowGroup, imageUrl, sortOrder);
-    broadcastPortfolioUpdate('portfolio-add');
-    return res.status(201).json({
-      ok: true,
-      item: db.prepare('SELECT * FROM portfolio_items WHERE id = ?').get(info.lastInsertRowid),
+    const item = addPortfolio(db, {
+      title,
+      category,
+      row_group: rowGroup,
+      image_url: imageUrl,
+      sort_order: sortOrder,
     });
+    broadcastPortfolioUpdate('portfolio-add');
+    return res.status(201).json({ ok: true, item });
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save item.' });
   }
@@ -514,34 +515,29 @@ app.post('/api/admin/portfolio', (req, res) => {
 app.put('/api/admin/portfolio/:id', (req, res) => {
   try {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT * FROM portfolio_items WHERE id = ?').get(id) as
-      | { id: number; title: string; category: string; row_group: number; image_url: string; sort_order: number }
-      | undefined;
+    const existing = listPortfolio(db).find((p) => p.id === id);
     if (!existing) return res.status(404).json({ error: 'Portfolio item not found' });
 
     const body = req.body || {};
-    const title = body.title !== undefined ? String(body.title).trim().slice(0, 120) : existing.title;
-    const category =
-      body.category !== undefined ? String(body.category).trim().slice(0, 40) || existing.category : existing.category;
-    const rowGroup = [1, 2, 3].includes(Number(body.row_group)) ? Number(body.row_group) : existing.row_group;
-    const sortOrder =
-      body.sort_order !== undefined && Number.isFinite(Number(body.sort_order))
-        ? Number(body.sort_order)
-        : existing.sort_order;
     const nextImage =
       body.imageData || body.image_url
         ? normalizeImageInput(body.imageData, body.image_url, 'work')
         : existing.image_url;
 
-    db.prepare(
-      'UPDATE portfolio_items SET title = ?, category = ?, row_group = ?, image_url = ?, sort_order = ? WHERE id = ?'
-    ).run(title, category, rowGroup, nextImage || existing.image_url, sortOrder, id);
+    const item = updatePortfolio(db, id, {
+      title: body.title !== undefined ? String(body.title).trim().slice(0, 120) : existing.title,
+      category:
+        body.category !== undefined ? String(body.category).trim().slice(0, 40) || existing.category : existing.category,
+      row_group: [1, 2, 3].includes(Number(body.row_group)) ? Number(body.row_group) : existing.row_group,
+      sort_order:
+        body.sort_order !== undefined && Number.isFinite(Number(body.sort_order))
+          ? Number(body.sort_order)
+          : existing.sort_order,
+      image_url: nextImage || existing.image_url,
+    });
 
     broadcastPortfolioUpdate('portfolio-update');
-    return res.json({
-      ok: true,
-      item: db.prepare('SELECT * FROM portfolio_items WHERE id = ?').get(id),
-    });
+    return res.json({ ok: true, item });
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update item.' });
   }
@@ -549,14 +545,11 @@ app.put('/api/admin/portfolio/:id', (req, res) => {
 
 app.delete('/api/admin/portfolio/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM portfolio_items WHERE id = ?').get(id) as
-    | { id: number; image_url: string }
-    | undefined;
-  if (!existing) return res.status(404).json({ error: 'Portfolio item not found' });
+  const removed = deletePortfolio(db, id);
+  if (!removed) return res.status(404).json({ error: 'Portfolio item not found' });
 
-  db.prepare('DELETE FROM portfolio_items WHERE id = ?').run(id);
-  if (existing.image_url.startsWith('/uploads/custom/')) {
-    const filename = existing.image_url.replace(/^\/uploads\/custom\//, '');
+  if (removed.image_url.startsWith('/uploads/custom/')) {
+    const filename = removed.image_url.replace(/^\/uploads\/custom\//, '');
     const target = path.resolve(activeCustomUploadsDir, filename);
     if (target.startsWith(activeCustomUploadsDir + path.sep) && fs.existsSync(target)) {
       fs.unlinkSync(target);
@@ -576,42 +569,36 @@ app.post('/api/admin/services', (req, res) => {
   if (!title || !description) {
     return res.status(400).json({ error: 'Service title and description are required.' });
   }
-  const info = db
-    .prepare('INSERT INTO services (title, description, icon, service_option, sort_order) VALUES (?, ?, ?, ?, ?)')
-    .run(title, description, icon, serviceOption, sortOrder);
-  broadcastPortfolioUpdate('service-add');
-  return res.status(201).json({
-    ok: true,
-    service: db.prepare('SELECT * FROM services WHERE id = ?').get(info.lastInsertRowid),
+  const service = addService(db, {
+    title,
+    description,
+    icon,
+    service_option: serviceOption,
+    sort_order: sortOrder,
   });
+  broadcastPortfolioUpdate('service-add');
+  return res.status(201).json({ ok: true, service });
 });
 
 app.put('/api/admin/services/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM services WHERE id = ?').get(id) as
-    | { id: number; title: string; description: string; icon: string; service_option: string; sort_order: number }
-    | undefined;
+  const existing = listServices(db).find((s) => s.id === id);
   if (!existing) return res.status(404).json({ error: 'Service not found' });
   const body = req.body || {};
-  db.prepare(
-    'UPDATE services SET title = ?, description = ?, icon = ?, service_option = ?, sort_order = ? WHERE id = ?'
-  ).run(
-    String(body.title ?? existing.title).trim().slice(0, 120),
-    String(body.description ?? existing.description).trim().slice(0, 500),
-    String(body.icon ?? existing.icon).trim().slice(0, 40),
-    String(body.service_option ?? existing.service_option).trim().slice(0, 80),
-    Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : existing.sort_order,
-    id
-  );
+  const service = updateService(db, id, {
+    title: String(body.title ?? existing.title).trim().slice(0, 120),
+    description: String(body.description ?? existing.description).trim().slice(0, 500),
+    icon: String(body.icon ?? existing.icon).trim().slice(0, 40),
+    service_option: String(body.service_option ?? existing.service_option).trim().slice(0, 80),
+    sort_order: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : existing.sort_order,
+  });
   broadcastPortfolioUpdate('service-update');
-  return res.json({ ok: true, service: db.prepare('SELECT * FROM services WHERE id = ?').get(id) });
+  return res.json({ ok: true, service });
 });
 
 app.delete('/api/admin/services/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM services WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ error: 'Service not found' });
-  db.prepare('DELETE FROM services WHERE id = ?').run(id);
+  if (!deleteService(db, id)) return res.status(404).json({ error: 'Service not found' });
   broadcastPortfolioUpdate('service-delete');
   return res.json({ ok: true });
 });
@@ -620,25 +607,21 @@ app.post('/api/admin/testimonials', (req, res) => {
   try {
     const body = req.body || {};
     const clientName = String(body.client_name || '').trim().slice(0, 100);
-    const clientRole = String(body.client_role || '').trim().slice(0, 100);
-    const rating = Math.min(5, Math.max(1, Number(body.rating || 5)));
     const reviewText = String(body.review_text || '').trim().slice(0, 800);
-    const isSample = body.is_sample ? 1 : 0;
-    const sortOrder = Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0;
-    const avatarUrl = normalizeImageInput(body.avatarData, body.avatar_url, 'avatar');
     if (!clientName || !reviewText) {
       return res.status(400).json({ error: 'Client name and review text are required.' });
     }
-    const info = db
-      .prepare(
-        'INSERT INTO testimonials (client_name, client_role, rating, review_text, avatar_url, is_sample, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      )
-      .run(clientName, clientRole, rating, reviewText, avatarUrl, isSample, sortOrder);
-    broadcastPortfolioUpdate('testimonial-add');
-    return res.status(201).json({
-      ok: true,
-      testimonial: db.prepare('SELECT * FROM testimonials WHERE id = ?').get(info.lastInsertRowid),
+    const testimonial = addTestimonial(db, {
+      client_name: clientName,
+      client_role: String(body.client_role || '').trim().slice(0, 100),
+      rating: Math.min(5, Math.max(1, Number(body.rating || 5))),
+      review_text: reviewText,
+      avatar_url: normalizeImageInput(body.avatarData, body.avatar_url, 'avatar'),
+      is_sample: body.is_sample ? 1 : 0,
+      sort_order: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0,
     });
+    broadcastPortfolioUpdate('testimonial-add');
+    return res.status(201).json({ ok: true, testimonial });
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add review.' });
   }
@@ -647,41 +630,24 @@ app.post('/api/admin/testimonials', (req, res) => {
 app.put('/api/admin/testimonials/:id', (req, res) => {
   try {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT * FROM testimonials WHERE id = ?').get(id) as
-      | {
-          id: number;
-          client_name: string;
-          client_role: string;
-          rating: number;
-          review_text: string;
-          avatar_url: string;
-          is_sample: number;
-          sort_order: number;
-        }
-      | undefined;
+    const existing = listTestimonials(db).find((t) => t.id === id);
     if (!existing) return res.status(404).json({ error: 'Testimonial not found' });
     const body = req.body || {};
     const avatarUrl =
       body.avatarData || body.avatar_url !== undefined
         ? normalizeImageInput(body.avatarData, body.avatar_url, 'avatar')
         : existing.avatar_url;
-    db.prepare(
-      'UPDATE testimonials SET client_name = ?, client_role = ?, rating = ?, review_text = ?, avatar_url = ?, is_sample = ?, sort_order = ? WHERE id = ?'
-    ).run(
-      String(body.client_name ?? existing.client_name).trim().slice(0, 100),
-      String(body.client_role ?? existing.client_role).trim().slice(0, 100),
-      Math.min(5, Math.max(1, Number(body.rating ?? existing.rating))),
-      String(body.review_text ?? existing.review_text).trim().slice(0, 800),
-      avatarUrl,
-      body.is_sample !== undefined ? (body.is_sample ? 1 : 0) : existing.is_sample,
-      Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : existing.sort_order,
-      id
-    );
-    broadcastPortfolioUpdate('testimonial-update');
-    return res.json({
-      ok: true,
-      testimonial: db.prepare('SELECT * FROM testimonials WHERE id = ?').get(id),
+    const testimonial = updateTestimonial(db, id, {
+      client_name: String(body.client_name ?? existing.client_name).trim().slice(0, 100),
+      client_role: String(body.client_role ?? existing.client_role).trim().slice(0, 100),
+      rating: Math.min(5, Math.max(1, Number(body.rating ?? existing.rating))),
+      review_text: String(body.review_text ?? existing.review_text).trim().slice(0, 800),
+      avatar_url: avatarUrl,
+      is_sample: body.is_sample !== undefined ? (body.is_sample ? 1 : 0) : existing.is_sample,
+      sort_order: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : existing.sort_order,
     });
+    broadcastPortfolioUpdate('testimonial-update');
+    return res.json({ ok: true, testimonial });
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update review.' });
   }
@@ -689,9 +655,7 @@ app.put('/api/admin/testimonials/:id', (req, res) => {
 
 app.delete('/api/admin/testimonials/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM testimonials WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ error: 'Testimonial not found' });
-  db.prepare('DELETE FROM testimonials WHERE id = ?').run(id);
+  if (!deleteTestimonial(db, id)) return res.status(404).json({ error: 'Testimonial not found' });
   broadcastPortfolioUpdate('testimonial-delete');
   return res.json({ ok: true });
 });
@@ -704,59 +668,45 @@ app.post('/api/admin/faqs', (req, res) => {
   if (!question || !answer) {
     return res.status(400).json({ error: 'Question and answer are required.' });
   }
-  const info = db
-    .prepare('INSERT INTO faqs (question, answer, sort_order) VALUES (?, ?, ?)')
-    .run(question, answer, sortOrder);
+  const faq = addFaq(db, { question, answer, sort_order: sortOrder });
   broadcastPortfolioUpdate('faq-add');
-  return res.status(201).json({
-    ok: true,
-    faq: db.prepare('SELECT * FROM faqs WHERE id = ?').get(info.lastInsertRowid),
-  });
+  return res.status(201).json({ ok: true, faq });
 });
 
 app.put('/api/admin/faqs/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM faqs WHERE id = ?').get(id) as
-    | { id: number; question: string; answer: string; sort_order: number }
-    | undefined;
+  const existing = listFaqs(db).find((f) => f.id === id);
   if (!existing) return res.status(404).json({ error: 'FAQ not found' });
   const body = req.body || {};
-  db.prepare('UPDATE faqs SET question = ?, answer = ?, sort_order = ? WHERE id = ?').run(
-    String(body.question ?? existing.question).trim().slice(0, 240),
-    String(body.answer ?? existing.answer).trim().slice(0, 1000),
-    Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : existing.sort_order,
-    id
-  );
+  const faq = updateFaq(db, id, {
+    question: String(body.question ?? existing.question).trim().slice(0, 240),
+    answer: String(body.answer ?? existing.answer).trim().slice(0, 1000),
+    sort_order: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : existing.sort_order,
+  });
   broadcastPortfolioUpdate('faq-update');
-  return res.json({ ok: true, faq: db.prepare('SELECT * FROM faqs WHERE id = ?').get(id) });
+  return res.json({ ok: true, faq });
 });
 
 app.delete('/api/admin/faqs/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM faqs WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ error: 'FAQ not found' });
-  db.prepare('DELETE FROM faqs WHERE id = ?').run(id);
+  if (!deleteFaq(db, id)) return res.status(404).json({ error: 'FAQ not found' });
   broadcastPortfolioUpdate('faq-delete');
   return res.json({ ok: true });
 });
 
 app.put('/api/admin/orders/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as
-    | { id: number; status: string }
-    | undefined;
+  const allowed = ['new', 'in_progress', 'completed', 'archived'] as const;
+  const existing = listOrders(db).find((o) => o.id === id);
   if (!existing) return res.status(404).json({ error: 'Order not found' });
-  const allowed = ['new', 'in_progress', 'completed', 'archived'];
   const status = allowed.includes(req.body?.status) ? req.body.status : existing.status;
-  db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(status, id);
-  return res.json({ ok: true, order: db.prepare('SELECT * FROM orders WHERE id = ?').get(id) });
+  const order = updateOrder(db, id, { status });
+  return res.json({ ok: true, order });
 });
 
 app.delete('/api/admin/orders/:id', (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM orders WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ error: 'Order not found' });
-  db.prepare('DELETE FROM orders WHERE id = ?').run(id);
+  if (!deleteOrder(db, id)) return res.status(404).json({ error: 'Order not found' });
   return res.json({ ok: true });
 });
 
@@ -768,12 +718,9 @@ app.put('/api/admin/notifications', (req, res) => {
   if (body.custom_webhook_url && !validateOutboundWebhookUrl(String(body.custom_webhook_url).trim())) {
     return res.status(400).json({ error: 'Invalid or restricted custom webhook URL.' });
   }
-  const upsert = db.prepare(
-    'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  );
   for (const key of NOTIFICATION_SETTING_KEYS) {
     if (body[key] !== undefined) {
-      upsert.run(`notify_${key}`, String(body[key]).trim());
+      setMeta(db, `notify_${key}`, String(body[key]).trim());
     }
   }
   return res.json({ ok: true, notifications: getPublicNotificationSummary(db) });
@@ -800,26 +747,28 @@ app.put('/api/admin/password', (req, res) => {
   }
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
-  const row = db.prepare('SELECT value FROM app_meta WHERE key = ?').get('admin_password_hash') as
-    | { value: string }
-    | undefined;
-  if (!row || !verifyPassword(currentPassword, row.value)) {
+  const storedHash = getMeta(db, 'admin_password_hash');
+  if (!storedHash || !verifyPassword(currentPassword, storedHash)) {
     return res.status(400).json({ error: 'Current password is incorrect.' });
   }
   if (newPassword.length < 8) {
     return res.status(400).json({ error: 'New password must be at least 8 characters.' });
   }
-  db.prepare('UPDATE app_meta SET value = ? WHERE key = ?').run(
-    hashPassword(newPassword),
-    'admin_password_hash'
-  );
+  setMeta(db, 'admin_password_hash', hashPassword(newPassword));
   return res.json({ ok: true });
 });
 
 async function startServer() {
+  const isCloudRuntime =
+    Boolean(process.env.K_SERVICE) ||
+    Boolean(process.env.RENDER) ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT);
   const isProd =
-    (process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE)) &&
-    fs.existsSync(DIST_DIR);
+    process.env.NODE_ENV === 'production' ||
+    isCloudRuntime ||
+    RUNNING_FROM_DIST;
+
+  const hasBuiltIndex = fs.existsSync(path.join(DIST_DIR, 'index.html'));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -828,7 +777,7 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (hasBuiltIndex) {
     app.use(express.static(DIST_DIR));
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
@@ -836,14 +785,31 @@ async function startServer() {
       }
       return res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
+  } else {
+    console.warn(`Production dist directory not found at ${DIST_DIR}; serving API only.`);
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  const HOST = process.env.HOST || '0.0.0.0';
-  app.listen(PORT, HOST, () => {
-    console.log(`DK GFX Portfolio running at http://${HOST}:${PORT}`);
+  const parsedPort = Number.parseInt(process.env.PORT || '', 10);
+  const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+  const HOST = isCloudRuntime ? '0.0.0.0' : process.env.HOST || '0.0.0.0';
+  const server = app.listen(PORT, HOST, () => {
+    console.log(
+      `DK GFX Portfolio running at http://${HOST}:${PORT} (mode=${isProd ? 'production' : 'dev'}, dist=${hasBuiltIndex}, dbWritable=${db.writable}, node=${process.version})`
+    );
+  });
+  server.on('error', (err) => {
+    console.error('Server listen error:', err);
+    process.exit(1);
   });
 }
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception:', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);

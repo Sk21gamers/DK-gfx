@@ -1,5 +1,5 @@
 import { URL } from 'node:url';
-import type { DatabaseSync } from 'node:sqlite';
+import type { AppDatabase } from './db.ts';
 
 export const NOTIFICATION_SETTING_KEYS = [
   'telegram_bot_token',
@@ -33,14 +33,12 @@ export interface OrderRecord {
   created_at: string;
 }
 
-export function getNotificationConfig(db: DatabaseSync): NotificationConfig {
-  const rows = db.prepare('SELECT key, value FROM app_meta WHERE key LIKE ?').all('notify_%') as {
-    key: string;
-    value: string;
-  }[];
+export function getNotificationConfig(db: AppDatabase): NotificationConfig {
   const dbMap: Record<string, string> = Object.create(null);
-  for (const row of rows) {
-    dbMap[row.key] = row.value;
+  for (const [key, value] of Object.entries(db.data.meta)) {
+    if (key.startsWith('notify_')) {
+      dbMap[key] = value;
+    }
   }
 
   return {
@@ -69,7 +67,7 @@ function maskSecret(val: string): string {
   return `${val.slice(0, 4)}••••${val.slice(-4)}`;
 }
 
-export function getPublicNotificationSummary(db: DatabaseSync) {
+export function getPublicNotificationSummary(db: AppDatabase) {
   const cfg = getNotificationConfig(db);
   return {
     telegramConfigured: Boolean(cfg.telegramBotToken && cfg.telegramChatId),
@@ -163,7 +161,7 @@ async function postJsonWithTimeout(
   }
 }
 
-export async function sendOrderNotification(db: DatabaseSync, order: OrderRecord, isTest = false) {
+export async function sendOrderNotification(db: AppDatabase, order: OrderRecord, isTest = false) {
   const cfg = getNotificationConfig(db);
   const attempts: { channel: string; ok: boolean; detail: string }[] = [];
   const prefix = isTest ? '[TEST] ' : '';

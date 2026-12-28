@@ -94,15 +94,9 @@ export default function Lightbox({ items, activeIndex, onClose, onNavigate }: Li
             className="max-h-[76vh] w-full object-contain"
           />
         </div>
-        <div className="flex w-full flex-wrap items-center justify-between gap-2 px-1 text-sm text-white/90">
-          <div className="flex items-center gap-2.5">
-            <span className="font-medium">{activeItem.title || 'Untitled Work'}</span>
-            <span aria-hidden="true" className="text-white/40">
-              ·
-            </span>
-            <span className="text-white/65">{activeItem.category}</span>
-          </div>
-          <span className="font-mono text-xs tabular-nums text-white/60">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 px-1 text-xs text-white/90">
+          <span className="font-medium">{activeItem.title || 'DK GFX Work'}</span>
+          <span className="font-mono text-[11px] tabular-nums text-white/60">
             {activeIndex + 1} / {items.length}
           </span>
         </div>

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   Download,
   FileText,
@@ -10,7 +12,9 @@ import {
   Layers,
   Lock,
   LogOut,
+  MessageSquareQuote,
   Plus,
+  RotateCcw,
   Save,
   Shield,
   Tag,
@@ -19,23 +23,30 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_CATEGORIES,
+  DEFAULT_SECTION_ORDER,
   DEFAULT_SITE_CONFIG,
+  DK_LOGO_URL,
   mergeSiteConfig,
   normalizeImageUrl,
   sanitizeSiteConfigForWrite,
 } from '../lib/defaults';
 import type {
   FaqItem,
+  FooterStyle,
   OrderItem,
   PortfolioItem,
+  RowDirection,
+  SectionId,
   ServiceItem,
   SiteConfig,
+  TestimonialItem,
 } from '../types';
 
 type AdminTab =
   | 'orders'
   | 'content'
   | 'portfolio'
+  | 'testimonials'
   | 'categories'
   | 'services'
   | 'faqs'
@@ -121,6 +132,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
 
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
+  const [testimonials, setTestimonials] = useState<TestimonialItem[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [faqs, setFaqs] = useState<FaqItem[]>([]);
 
@@ -138,6 +150,8 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   const [newWorkFileName, setNewWorkFileName] = useState('');
   const [portfolioFilter, setPortfolioFilter] = useState('All');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const logoFileRef = useRef<HTMLInputElement | null>(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
 
   // Categories manager
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -159,6 +173,15 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
 
   // FAQ add form
   const [newFaq, setNewFaq] = useState({ question: '', answer: '', sort_order: 5 });
+
+  // Testimonial add form
+  const [newTestimonial, setNewTestimonial] = useState({
+    client_name: '',
+    client_role: 'YouTube Creator',
+    rating: 5,
+    review_text: '',
+    sort_order: 4,
+  });
 
   const flash = useCallback((kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -197,6 +220,16 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
         id: number | string;
         question?: string;
         answer?: string;
+        sort_order?: number;
+      }>;
+      testimonials?: Array<{
+        id: number | string;
+        client_name?: string;
+        client_role?: string;
+        rating?: number;
+        review_text?: string;
+        avatar_url?: string;
+        is_sample?: number;
         sort_order?: number;
       }>;
       orders?: Array<{
@@ -259,6 +292,21 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
         }))
       );
+    }
+
+    if (Array.isArray(data.testimonials)) {
+      const list = data.testimonials.map((row) => ({
+        id: String(row.id),
+        client_name: String(row.client_name ?? ''),
+        client_role: String(row.client_role ?? ''),
+        rating: Math.min(5, Math.max(1, Number(row.rating || 5))),
+        review_text: String(row.review_text ?? ''),
+        avatar_url: String(row.avatar_url ?? ''),
+        is_sample: Number(row.is_sample || 0),
+        sort_order: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
+      }));
+      setTestimonials(list);
+      setNewTestimonial((prev) => ({ ...prev, sort_order: list.length + 1 }));
     }
 
     if (Array.isArray(data.orders)) {
@@ -453,6 +501,52 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     } catch {
       flash('err', 'Could not read image file.');
     }
+  };
+
+  const handleUploadAboutLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      flash('err', 'Logo image must be under 8 MB.');
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await apiFetch('/api/admin/upload-image', {
+        method: 'POST',
+        body: JSON.stringify({ imageData: dataUrl, prefix: 'logo' }),
+      });
+      const json = (await res.json()) as { ok?: boolean; url?: string; error?: string };
+      if (!res.ok || !json.url) {
+        flash('err', json.error || 'Could not upload logo.');
+        return;
+      }
+      setSiteDraft((prev) => ({ ...prev, aboutLogoUrl: json.url! }));
+      flash('ok', 'Logo uploaded. Click Save All Changes to publish.');
+    } catch {
+      flash('err', 'Could not upload logo.');
+    } finally {
+      setUploadingLogo(false);
+      if (logoFileRef.current) logoFileRef.current.value = '';
+    }
+  };
+
+  const moveSection = (id: SectionId, direction: -1 | 1) => {
+    setSiteDraft((prev) => {
+      const current =
+        Array.isArray(prev.sectionOrder) && prev.sectionOrder.length > 0
+          ? [...prev.sectionOrder]
+          : [...DEFAULT_SECTION_ORDER];
+      const idx = current.indexOf(id);
+      if (idx === -1) return prev;
+      const target = idx + direction;
+      if (target < 0 || target >= current.length) return prev;
+      const next = [...current];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return { ...prev, sectionOrder: next };
+    });
   };
 
   const handleAddPortfolio = async (e: React.FormEvent) => {
@@ -763,6 +857,115 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     }
   };
 
+  const handleAddTestimonial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTestimonial.client_name.trim() || !newTestimonial.review_text.trim()) {
+      flash('err', 'Client name and review text are required.');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/testimonials', {
+        method: 'POST',
+        body: JSON.stringify({
+          client_name: newTestimonial.client_name.trim(),
+          client_role: newTestimonial.client_role.trim(),
+          rating: newTestimonial.rating,
+          review_text: newTestimonial.review_text.trim(),
+          is_sample: 0,
+          sort_order: newTestimonial.sort_order,
+        }),
+      });
+      const json = (await res.json()) as {
+        testimonial?: {
+          id: number | string;
+          client_name?: string;
+          client_role?: string;
+          rating?: number;
+          review_text?: string;
+          avatar_url?: string;
+          is_sample?: number;
+          sort_order?: number;
+        };
+        error?: string;
+      };
+      if (!res.ok || !json.testimonial) {
+        flash('err', json.error || 'Could not add testimonial.');
+        return;
+      }
+      const created: TestimonialItem = {
+        id: String(json.testimonial.id),
+        client_name: String(json.testimonial.client_name ?? ''),
+        client_role: String(json.testimonial.client_role ?? ''),
+        rating: Math.min(5, Math.max(1, Number(json.testimonial.rating || 5))),
+        review_text: String(json.testimonial.review_text ?? ''),
+        avatar_url: String(json.testimonial.avatar_url ?? ''),
+        is_sample: Number(json.testimonial.is_sample || 0),
+        sort_order: Number(json.testimonial.sort_order || 0),
+      };
+      setTestimonials((prev) =>
+        [...prev, created].sort((a, b) => a.sort_order - b.sort_order)
+      );
+      setNewTestimonial({
+        client_name: '',
+        client_role: 'YouTube Creator',
+        rating: 5,
+        review_text: '',
+        sort_order: testimonials.length + 2,
+      });
+      broadcastSync('testimonial-add');
+      flash('ok', 'Testimonial added.');
+    } catch {
+      flash('err', 'Could not add testimonial.');
+    }
+  };
+
+  const handleSaveTestimonial = async (item: TestimonialItem) => {
+    try {
+      const res = await apiFetch(`/api/admin/testimonials/${encodeURIComponent(item.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          client_name: item.client_name.trim(),
+          client_role: item.client_role.trim(),
+          rating: item.rating,
+          review_text: item.review_text.trim(),
+          is_sample: 0,
+          sort_order: item.sort_order,
+        }),
+      });
+      if (!res.ok) {
+        flash('err', 'Could not update testimonial.');
+        return;
+      }
+      broadcastSync('testimonial-update');
+      flash('ok', 'Testimonial saved.');
+    } catch {
+      flash('err', 'Could not update testimonial.');
+    }
+  };
+
+  const handleDeleteTestimonial = async (id: string) => {
+    const key = `test-${id}`;
+    if (pendingDelete !== key) {
+      setPendingDelete(key);
+      return;
+    }
+    setPendingDelete(null);
+    try {
+      const res = await apiFetch(`/api/admin/testimonials/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        flash('err', 'Could not delete testimonial.');
+        return;
+      }
+      setTestimonials((prev) => prev.filter((t) => t.id !== id));
+      broadcastSync('testimonial-delete');
+      flash('ok', 'Testimonial deleted.');
+    } catch {
+      flash('err', 'Could not delete testimonial.');
+    }
+  };
+
   const handleOrderStatus = async (order: OrderItem, status: OrderItem['status']) => {
     try {
       const res = await apiFetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, {
@@ -943,6 +1146,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     { id: 'orders', label: 'Orders', icon: <Inbox className="h-4 w-4" />, count: orders.length },
     { id: 'content', label: 'Edit Everything', icon: <FileText className="h-4 w-4" /> },
     { id: 'portfolio', label: 'Portfolio', icon: <ImageIcon className="h-4 w-4" />, count: portfolio.length },
+    { id: 'testimonials', label: 'Testimonials', icon: <MessageSquareQuote className="h-4 w-4" />, count: testimonials.length },
     { id: 'categories', label: 'Categories', icon: <Tag className="h-4 w-4" />, count: availableCategories.length },
     { id: 'services', label: 'Services', icon: <Layers className="h-4 w-4" />, count: services.length },
     { id: 'faqs', label: 'FAQ', icon: <HelpCircle className="h-4 w-4" />, count: faqs.length },
@@ -1182,24 +1386,192 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                 </button>
               </div>
 
-              {/* Brand & Navigation */}
+              {/* Brand, Navigation & Contact */}
               <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h3 className="text-sm font-semibold text-neutral-950">Brand & Top Navigation</h3>
+                <h3 className="text-sm font-semibold text-neutral-950">Brand, Navigation &amp; Contact</h3>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="block text-xs font-medium text-neutral-700">Brand Name<input type="text" maxLength={80} value={siteDraft.brandName} onChange={(e) => setSiteDraft({ ...siteDraft, brandName: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Designer Name<input type="text" maxLength={80} value={siteDraft.designerName} onChange={(e) => setSiteDraft({ ...siteDraft, designerName: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Header CTA Button<input type="text" maxLength={60} value={siteDraft.navCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navCtaLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Nav Link 1 (Gallery)<input type="text" maxLength={40} value={siteDraft.navWorkLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navWorkLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Nav Link 2 (Services)<input type="text" maxLength={40} value={siteDraft.navServicesLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navServicesLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Nav Link 3 (FAQ)<input type="text" maxLength={40} value={siteDraft.navFaqLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navFaqLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Email ID<input type="email" maxLength={160} value={siteDraft.contactEmail} onChange={(e) => setSiteDraft({ ...siteDraft, contactEmail: e.target.value })} placeholder="name@example.com" className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">WhatsApp Number or wa.me Link<input type="text" maxLength={300} value={siteDraft.whatsappUrl} onChange={(e) => setSiteDraft({ ...siteDraft, whatsappUrl: e.target.value })} placeholder="e.g. 919876543210 or https://wa.me/..." className={inputCls} /><span className="mt-1 block text-[11px] font-normal text-neutral-400">Icon-only button in footer — number never shown as text.</span></label>
+                  <label className="block text-xs font-medium text-neutral-700">Phone Number (optional)<input type="tel" maxLength={40} value={siteDraft.contactPhone} onChange={(e) => setSiteDraft({ ...siteDraft, contactPhone: e.target.value })} placeholder="+91 ..." className={inputCls} /><span className="mt-1 block text-[11px] font-normal text-neutral-400">Hidden unless &ldquo;Show Phone Text&rdquo; is toggled on in Footer.</span></label>
                   <label className="block text-xs font-medium text-neutral-700">Instagram Handle<input type="text" maxLength={80} value={siteDraft.instagramHandle} onChange={(e) => setSiteDraft({ ...siteDraft, instagramHandle: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Instagram URL<input type="url" maxLength={300} value={siteDraft.instagramUrl} onChange={(e) => setSiteDraft({ ...siteDraft, instagramUrl: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Instagram URL<input type="url" maxLength={300} value={siteDraft.instagramUrl} onChange={(e) => setSiteDraft({ ...siteDraft, instagramUrl: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link (Work)<input type="text" maxLength={40} value={siteDraft.navWorkLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navWorkLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link (About)<input type="text" maxLength={40} value={siteDraft.navAboutLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navAboutLabel: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Nav Link (Testimonials)<input type="text" maxLength={40} value={siteDraft.navTestimonialsLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navTestimonialsLabel: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Speed, Scrolling & Animations */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-950">Speed, Scrolling &amp; Animations</h3>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Full control over thumbnail marquee speed, row directions, parallax glide, hover pause, and scroll behavior.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5">
+                    <div className="flex items-center justify-between text-xs font-medium text-neutral-700">
+                      <span>Marquee Speed</span>
+                      <span className="font-mono tabular-nums text-neutral-950">{siteDraft.marqueeSpeed} px/s</span>
+                    </div>
+                    <div className="mt-2.5 flex items-center gap-3">
+                      <input
+                        type="range"
+                        min={10}
+                        max={200}
+                        value={siteDraft.marqueeSpeed}
+                        onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(200, Number(e.target.value) || 96)) })}
+                        className="w-full accent-neutral-950"
+                      />
+                      <input
+                        type="number"
+                        min={10}
+                        max={200}
+                        value={siteDraft.marqueeSpeed}
+                        onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(200, Number(e.target.value) || 96)) })}
+                        className="h-9 w-20 rounded-lg border border-neutral-200 bg-white px-2.5 font-mono text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5">
+                    <div className="flex items-center justify-between text-xs font-medium text-neutral-700">
+                      <span>Scroll Parallax Strength</span>
+                      <span className="font-mono tabular-nums text-neutral-950">{Number(siteDraft.scrollParallaxStrength).toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={siteDraft.scrollParallaxStrength}
+                      onChange={(e) => setSiteDraft({ ...siteDraft, scrollParallaxStrength: Math.max(0, Math.min(1, Number(e.target.value))) })}
+                      className="mt-3 w-full accent-neutral-950"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {([
+                    { key: 'row1Direction', label: 'Row 1 Direction' },
+                    { key: 'row2Direction', label: 'Row 2 Direction' },
+                    { key: 'row3Direction', label: 'Row 3 Direction' },
+                  ] as const).map(({ key, label }) => (
+                    <label key={key} className="block text-xs font-medium text-neutral-700">
+                      {label}
+                      <select
+                        value={siteDraft[key]}
+                        onChange={(e) => setSiteDraft({ ...siteDraft, [key]: e.target.value as RowDirection })}
+                        className={inputCls}
+                      >
+                        <option value="left">Left (&larr;)</option>
+                        <option value="right">Right (&rarr;)</option>
+                      </select>
+                    </label>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-x-6 gap-y-3 pt-1">
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.pauseOnHover} onChange={(e) => setSiteDraft({ ...siteDraft, pauseOnHover: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Pause row on hover
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.scrollParallaxEnabled} onChange={(e) => setSiteDraft({ ...siteDraft, scrollParallaxEnabled: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Scroll-linked row glide
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.heroParallaxEnabled} onChange={(e) => setSiteDraft({ ...siteDraft, heroParallaxEnabled: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Hero depth parallax on scroll
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.revealAnimationsEnabled} onChange={(e) => setSiteDraft({ ...siteDraft, revealAnimationsEnabled: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Section fade-rise reveals
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.smoothScrollEnabled} onChange={(e) => setSiteDraft({ ...siteDraft, smoothScrollEnabled: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Smooth anchor scrolling
+                  </label>
+                </div>
+              </div>
+
+              {/* Section Visibility & Order */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-950">Section Visibility &amp; Order</h3>
+                    <p className="mt-0.5 text-xs text-neutral-500">
+                      Show, hide, or reorder the main portfolio sections. Navigation updates automatically.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-4">
+                    <label className={toggleCls}>
+                      <input type="checkbox" checked={siteDraft.showHero} onChange={(e) => setSiteDraft({ ...siteDraft, showHero: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                      Hero
+                    </label>
+                    <label className={toggleCls}>
+                      <input type="checkbox" checked={siteDraft.showFooter} onChange={(e) => setSiteDraft({ ...siteDraft, showFooter: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                      Footer
+                    </label>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {(siteDraft.sectionOrder?.length ? siteDraft.sectionOrder : DEFAULT_SECTION_ORDER).map((id, idx, arr) => {
+                    const meta: Record<SectionId, { label: string; toggleKey: 'showWork' | 'showAbout' | 'showTestimonials' }> = {
+                      work: { label: 'My Recent Work', toggleKey: 'showWork' },
+                      about: { label: 'About Me', toggleKey: 'showAbout' },
+                      testimonials: { label: 'Testimonials', toggleKey: 'showTestimonials' },
+                    };
+                    const item = meta[id];
+                    return (
+                      <div key={id} className="flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50/70 px-3.5 py-2.5">
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono text-xs tabular-nums text-neutral-400">0{idx + 1}</span>
+                          <label className={toggleCls}>
+                            <input
+                              type="checkbox"
+                              checked={siteDraft[item.toggleKey]}
+                              onChange={(e) => setSiteDraft({ ...siteDraft, [item.toggleKey]: e.target.checked })}
+                              className="h-4 w-4 accent-neutral-950"
+                            />
+                            <span className="text-neutral-900">{item.label}</span>
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveSection(id, -1)}
+                            aria-label={`Move ${item.label} up`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 disabled:opacity-40"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === arr.length - 1}
+                            onClick={() => moveSection(id, 1)}
+                            aria-label={`Move ${item.label} down`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 disabled:opacity-40"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* Hero Section */}
               <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h3 className="text-sm font-semibold text-neutral-950">Hero Section</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">Hero Section</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showHero} onChange={(e) => setSiteDraft({ ...siteDraft, showHero: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show on site
+                  </label>
+                </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Top Badge / Kicker<input type="text" maxLength={120} value={siteDraft.heroBadge} onChange={(e) => setSiteDraft({ ...siteDraft, heroBadge: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Headline Part 1 (Black)<input type="text" maxLength={120} value={siteDraft.heroTitleBefore} onChange={(e) => setSiteDraft({ ...siteDraft, heroTitleBefore: e.target.value })} className={inputCls} /></label>
@@ -1212,114 +1584,248 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                 </div>
               </div>
 
-              {/* Gallery & Animation */}
+              {/* My Recent Work Section */}
               <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-neutral-950">Gallery & Scroll Animation</h3>
+                  <h3 className="text-sm font-semibold text-neutral-950">My Recent Work Section</h3>
                   <label className={toggleCls}>
-                    <input type="checkbox" checked={siteDraft.scrollParallaxEnabled} onChange={(e) => setSiteDraft({ ...siteDraft, scrollParallaxEnabled: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
-                    Enable scroll parallax glide
-                  </label>
-                </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="block text-xs font-medium text-neutral-700">Gallery Eyebrow<input type="text" maxLength={80} value={siteDraft.workEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, workEyebrow: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Gallery Heading<input type="text" maxLength={120} value={siteDraft.workHeading} onChange={(e) => setSiteDraft({ ...siteDraft, workHeading: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Marquee Speed (10–120 px/s)<input type="number" min={10} max={120} value={siteDraft.marqueeSpeed} onChange={(e) => setSiteDraft({ ...siteDraft, marqueeSpeed: Math.max(10, Math.min(120, Number(e.target.value) || 36)) })} className={`${inputCls} font-mono tabular-nums`} /></label>
-                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Gallery Helper Hint<input type="text" maxLength={200} value={siteDraft.workHint} onChange={(e) => setSiteDraft({ ...siteDraft, workHint: e.target.value })} className={inputCls} /></label>
-                </div>
-              </div>
-
-              {/* Statistics Strip */}
-              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-neutral-950">Statistics Cards</h3>
-                  <label className={toggleCls}>
-                    <input type="checkbox" checked={siteDraft.showStats} onChange={(e) => setSiteDraft({ ...siteDraft, showStats: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    <input type="checkbox" checked={siteDraft.showWork} onChange={(e) => setSiteDraft({ ...siteDraft, showWork: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
                     Show on site
                   </label>
                 </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {siteDraft.stats.map((st, idx) => (
-                    <div key={idx} className="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
-                      <input type="text" maxLength={40} value={st.value} placeholder="Value" onChange={(e) => {
-                        const next = [...siteDraft.stats];
-                        next[idx] = { ...next[idx], value: e.target.value };
-                        setSiteDraft({ ...siteDraft, stats: next });
-                      }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 font-mono text-sm tabular-nums" />
-                      <input type="text" maxLength={80} value={st.label} placeholder="Label" onChange={(e) => {
-                        const next = [...siteDraft.stats];
-                        next[idx] = { ...next[idx], label: e.target.value };
-                        setSiteDraft({ ...siteDraft, stats: next });
-                      }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 text-xs" />
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="block text-xs font-medium text-neutral-700">Index Label<input type="text" maxLength={12} value={siteDraft.workIndexLabel} onChange={(e) => setSiteDraft({ ...siteDraft, workIndexLabel: e.target.value })} className={`${inputCls} font-mono tabular-nums`} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.workEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, workEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Heading<input type="text" maxLength={120} value={siteDraft.workHeading} onChange={(e) => setSiteDraft({ ...siteDraft, workHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle<input type="text" maxLength={300} value={siteDraft.workSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, workSubtitle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Helper Hint<input type="text" maxLength={200} value={siteDraft.workHint} onChange={(e) => setSiteDraft({ ...siteDraft, workHint: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* About Me Section */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-neutral-950">About Me Section</h3>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showAbout} onChange={(e) => setSiteDraft({ ...siteDraft, showAbout: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show on site
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-neutral-200 bg-neutral-50/70 p-4">
+                  <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border border-neutral-200 bg-white">
+                    <img
+                      src={siteDraft.aboutLogoUrl || DK_LOGO_URL}
+                      alt="About logo preview"
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-[200px] flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={logoFileRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={handleUploadAboutLogo}
+                        className="hidden"
+                        id="about-logo-upload"
+                      />
+                      <label
+                        htmlFor="about-logo-upload"
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-neutral-950 px-3.5 text-xs font-medium text-white hover:bg-neutral-800"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        {uploadingLogo ? 'Uploading...' : 'Upload New Logo'}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setSiteDraft({ ...siteDraft, aboutLogoUrl: DK_LOGO_URL })}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reset Default Logo
+                      </button>
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Services Text */}
-              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-neutral-950">Services Section Text</h3>
-                  <label className={toggleCls}>
-                    <input type="checkbox" checked={siteDraft.showServices} onChange={(e) => setSiteDraft({ ...siteDraft, showServices: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
-                    Show on site
-                  </label>
-                </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.servicesEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, servicesEyebrow: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.servicesHeading} onChange={(e) => setSiteDraft({ ...siteDraft, servicesHeading: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.servicesSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, servicesSubtitle: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Card Action Label<input type="text" maxLength={60} value={siteDraft.serviceCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, serviceCtaLabel: e.target.value })} className={inputCls} /></label>
-                </div>
-              </div>
-
-              {/* FAQ Text */}
-              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-neutral-950">FAQ Section Text</h3>
-                  <label className={toggleCls}>
-                    <input type="checkbox" checked={siteDraft.showFaq} onChange={(e) => setSiteDraft({ ...siteDraft, showFaq: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
-                    Show on site
-                  </label>
+                    <input
+                      type="text"
+                      maxLength={500}
+                      value={siteDraft.aboutLogoUrl}
+                      onChange={(e) => setSiteDraft({ ...siteDraft, aboutLogoUrl: e.target.value })}
+                      placeholder="Or paste logo image URL"
+                      className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-700"
+                    />
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.faqEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, faqEyebrow: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.faqHeading} onChange={(e) => setSiteDraft({ ...siteDraft, faqHeading: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.faqSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, faqSubtitle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Index Label<input type="text" maxLength={12} value={siteDraft.aboutIndexLabel} onChange={(e) => setSiteDraft({ ...siteDraft, aboutIndexLabel: e.target.value })} className={`${inputCls} font-mono tabular-nums`} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.aboutEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, aboutEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.aboutHeading} onChange={(e) => setSiteDraft({ ...siteDraft, aboutHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-3">About Me Text (blank line for new paragraph)<textarea rows={4} maxLength={1200} value={siteDraft.aboutBody} onChange={(e) => setSiteDraft({ ...siteDraft, aboutBody: e.target.value })} className="mt-1 w-full rounded-lg border border-neutral-200 bg-neutral-50/60 px-3 py-2 text-sm font-normal focus:border-neutral-950 focus:bg-white focus:outline-none" /></label>
                 </div>
               </div>
 
-              {/* Order Form Text */}
+              {/* Testimonials Section Header */}
               <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-neutral-950">Order Form Section</h3>
+                  <h3 className="text-sm font-semibold text-neutral-950">Testimonials Section Text</h3>
                   <label className={toggleCls}>
-                    <input type="checkbox" checked={siteDraft.showOrder} onChange={(e) => setSiteDraft({ ...siteDraft, showOrder: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    <input type="checkbox" checked={siteDraft.showTestimonials} onChange={(e) => setSiteDraft({ ...siteDraft, showTestimonials: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
                     Show on site
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="block text-xs font-medium text-neutral-700">Index Label<input type="text" maxLength={12} value={siteDraft.testimonialsIndexLabel} onChange={(e) => setSiteDraft({ ...siteDraft, testimonialsIndexLabel: e.target.value })} className={`${inputCls} font-mono tabular-nums`} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.testimonialsEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, testimonialsEyebrow: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.testimonialsHeading} onChange={(e) => setSiteDraft({ ...siteDraft, testimonialsHeading: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.testimonialsSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, testimonialsSubtitle: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Footer Section Controls (Royal OP-style CTA + Links) */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-950">Footer CTA &amp; Contact Links</h3>
+                    <p className="mt-0.5 text-xs text-neutral-500">
+                      Controls the closing &ldquo;LET&apos;S WORK TOGETHER&rdquo; footer, logo, copyright, email, WhatsApp icon button, and Instagram icon.
+                    </p>
+                  </div>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showFooter} onChange={(e) => setSiteDraft({ ...siteDraft, showFooter: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show footer
                   </label>
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.orderEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, orderEyebrow: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.orderHeading} onChange={(e) => setSiteDraft({ ...siteDraft, orderHeading: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Submit Button<input type="text" maxLength={60} value={siteDraft.orderButtonText} onChange={(e) => setSiteDraft({ ...siteDraft, orderButtonText: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle<input type="text" maxLength={300} value={siteDraft.orderSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, orderSubtitle: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Name Label<input type="text" maxLength={60} value={siteDraft.orderNameLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderNameLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Name Placeholder<input type="text" maxLength={100} value={siteDraft.orderNamePlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderNamePlaceholder: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Service Label<input type="text" maxLength={60} value={siteDraft.orderServiceLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderServiceLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Contact Label<input type="text" maxLength={80} value={siteDraft.orderContactLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderContactLabel: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Contact Placeholder<input type="text" maxLength={100} value={siteDraft.orderContactPlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderContactPlaceholder: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Footer Style
+                    <select
+                      value={siteDraft.footerStyle || 'royal-amber'}
+                      onChange={(e) => setSiteDraft({ ...siteDraft, footerStyle: e.target.value as FooterStyle })}
+                      className={inputCls}
+                    >
+                      <option value="royal-amber">Royal Amber Glow</option>
+                      <option value="monochrome">White-Grey Monochrome</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-neutral-700">Top Status Line<input type="text" maxLength={80} value={siteDraft.footerAvailability} onChange={(e) => setSiteDraft({ ...siteDraft, footerAvailability: e.target.value })} placeholder="Available for freelance" className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Big Heading<input type="text" maxLength={120} value={siteDraft.footerCtaHeading} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaHeading: e.target.value })} placeholder="LET'S WORK TOGETHER" className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle Line<input type="text" maxLength={260} value={siteDraft.footerCtaSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaSubtitle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Contact Button Text<input type="text" maxLength={60} value={siteDraft.footerCtaButtonLabel} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaButtonLabel: e.target.value })} placeholder="Contact" className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Custom Contact Button Link (optional)<input type="text" maxLength={300} value={siteDraft.footerCtaHref} onChange={(e) => setSiteDraft({ ...siteDraft, footerCtaHref: e.target.value })} placeholder="Leave blank to auto-open WhatsApp / Email / Instagram" className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Footer Email ID<input type="email" maxLength={160} value={siteDraft.contactEmail} onChange={(e) => setSiteDraft({ ...siteDraft, contactEmail: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">WhatsApp Number or wa.me Link<input type="text" maxLength={300} value={siteDraft.whatsappUrl} onChange={(e) => setSiteDraft({ ...siteDraft, whatsappUrl: e.target.value })} placeholder="919876543210 or https://wa.me/..." className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Copyright Text<input type="text" maxLength={120} value={siteDraft.footerCopyright} onChange={(e) => setSiteDraft({ ...siteDraft, footerCopyright: e.target.value })} placeholder="All rights reserved." className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Phone Number (optional)<input type="tel" maxLength={40} value={siteDraft.contactPhone} onChange={(e) => setSiteDraft({ ...siteDraft, contactPhone: e.target.value })} placeholder="+91 ..." className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Instagram Handle<input type="text" maxLength={80} value={siteDraft.instagramHandle} onChange={(e) => setSiteDraft({ ...siteDraft, instagramHandle: e.target.value })} className={inputCls} /></label>
+                  <label className="block text-xs font-medium text-neutral-700">Instagram URL<input type="url" maxLength={300} value={siteDraft.instagramUrl} onChange={(e) => setSiteDraft({ ...siteDraft, instagramUrl: e.target.value })} className={inputCls} /></label>
+                </div>
+                <div className="flex flex-wrap gap-x-6 gap-y-3 pt-1">
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showFooterEmail} onChange={(e) => setSiteDraft({ ...siteDraft, showFooterEmail: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show Email ID
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showFooterWhatsApp} onChange={(e) => setSiteDraft({ ...siteDraft, showFooterWhatsApp: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show WhatsApp icon button
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showFooterInstagram} onChange={(e) => setSiteDraft({ ...siteDraft, showFooterInstagram: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show Instagram icon button
+                  </label>
+                  <label className={toggleCls}>
+                    <input type="checkbox" checked={siteDraft.showFooterPhone} onChange={(e) => setSiteDraft({ ...siteDraft, showFooterPhone: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                    Show Phone text (off by default)
+                  </label>
                 </div>
               </div>
 
-              {/* Footer */}
-              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h3 className="text-sm font-semibold text-neutral-950">Footer</h3>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <label className="block text-xs font-medium text-neutral-700">Tagline<input type="text" maxLength={200} value={siteDraft.footerTagline} onChange={(e) => setSiteDraft({ ...siteDraft, footerTagline: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Copyright Text<input type="text" maxLength={120} value={siteDraft.footerCopyright} onChange={(e) => setSiteDraft({ ...siteDraft, footerCopyright: e.target.value })} className={inputCls} /></label>
-                  <label className="block text-xs font-medium text-neutral-700">Back to Top Label<input type="text" maxLength={40} value={siteDraft.footerBackToTopLabel} onChange={(e) => setSiteDraft({ ...siteDraft, footerBackToTopLabel: e.target.value })} className={inputCls} /></label>
+              {/* Optional Extra Sections (Collapsed by default) */}
+              <details className="rounded-2xl border border-neutral-200 bg-white">
+                <summary className="cursor-pointer list-none px-5 py-4 text-sm font-semibold text-neutral-700 hover:text-neutral-950 sm:px-6">
+                  Optional Extra Sections (Stats, Services, FAQ, Order Form)
+                </summary>
+                <div className="space-y-6 border-t border-neutral-200 px-5 py-5 sm:px-6">
+                  {/* Statistics Strip */}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Statistics Cards</h4>
+                      <label className={toggleCls}>
+                        <input type="checkbox" checked={siteDraft.showStats} onChange={(e) => setSiteDraft({ ...siteDraft, showStats: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                        Show on site
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      {siteDraft.stats.map((st, idx) => (
+                        <div key={idx} className="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                          <input type="text" maxLength={40} value={st.value} placeholder="Value" onChange={(e) => {
+                            const next = [...siteDraft.stats];
+                            next[idx] = { ...next[idx], value: e.target.value };
+                            setSiteDraft({ ...siteDraft, stats: next });
+                          }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 font-mono text-sm tabular-nums" />
+                          <input type="text" maxLength={80} value={st.label} placeholder="Label" onChange={(e) => {
+                            const next = [...siteDraft.stats];
+                            next[idx] = { ...next[idx], label: e.target.value };
+                            setSiteDraft({ ...siteDraft, stats: next });
+                          }} className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-2.5 text-xs" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Services Text */}
+                  <div className="space-y-3 border-t border-neutral-100 pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Services Section Text</h4>
+                      <label className={toggleCls}>
+                        <input type="checkbox" checked={siteDraft.showServices} onChange={(e) => setSiteDraft({ ...siteDraft, showServices: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                        Show on site
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.servicesEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, servicesEyebrow: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.servicesHeading} onChange={(e) => setSiteDraft({ ...siteDraft, servicesHeading: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.servicesSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, servicesSubtitle: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Card Action Label<input type="text" maxLength={60} value={siteDraft.serviceCtaLabel} onChange={(e) => setSiteDraft({ ...siteDraft, serviceCtaLabel: e.target.value })} className={inputCls} /></label>
+                    </div>
+                  </div>
+
+                  {/* FAQ Text */}
+                  <div className="space-y-3 border-t border-neutral-100 pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">FAQ Section Text</h4>
+                      <label className={toggleCls}>
+                        <input type="checkbox" checked={siteDraft.showFaq} onChange={(e) => setSiteDraft({ ...siteDraft, showFaq: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                        Show on site
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.faqEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, faqEyebrow: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.faqHeading} onChange={(e) => setSiteDraft({ ...siteDraft, faqHeading: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Subtitle<input type="text" maxLength={300} value={siteDraft.faqSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, faqSubtitle: e.target.value })} className={inputCls} /></label>
+                    </div>
+                  </div>
+
+                  {/* Order Form Text */}
+                  <div className="space-y-3 border-t border-neutral-100 pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Order Form Section</h4>
+                      <label className={toggleCls}>
+                        <input type="checkbox" checked={siteDraft.showOrder} onChange={(e) => setSiteDraft({ ...siteDraft, showOrder: e.target.checked })} className="h-4 w-4 accent-neutral-950" />
+                        Show on site
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <label className="block text-xs font-medium text-neutral-700">Eyebrow<input type="text" maxLength={80} value={siteDraft.orderEyebrow} onChange={(e) => setSiteDraft({ ...siteDraft, orderEyebrow: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Heading<input type="text" maxLength={120} value={siteDraft.orderHeading} onChange={(e) => setSiteDraft({ ...siteDraft, orderHeading: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Submit Button<input type="text" maxLength={60} value={siteDraft.orderButtonText} onChange={(e) => setSiteDraft({ ...siteDraft, orderButtonText: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700 sm:col-span-2 lg:col-span-3">Subtitle<input type="text" maxLength={300} value={siteDraft.orderSubtitle} onChange={(e) => setSiteDraft({ ...siteDraft, orderSubtitle: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Name Label<input type="text" maxLength={60} value={siteDraft.orderNameLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderNameLabel: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Name Placeholder<input type="text" maxLength={100} value={siteDraft.orderNamePlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderNamePlaceholder: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Service Label<input type="text" maxLength={60} value={siteDraft.orderServiceLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderServiceLabel: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700">Contact Label<input type="text" maxLength={80} value={siteDraft.orderContactLabel} onChange={(e) => setSiteDraft({ ...siteDraft, orderContactLabel: e.target.value })} className={inputCls} /></label>
+                      <label className="block text-xs font-medium text-neutral-700 sm:col-span-2">Contact Placeholder<input type="text" maxLength={100} value={siteDraft.orderContactPlaceholder} onChange={(e) => setSiteDraft({ ...siteDraft, orderContactPlaceholder: e.target.value })} className={inputCls} /></label>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </details>
             </form>
           )}
 
@@ -1339,9 +1845,9 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                     {availableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
                   </select>
                   <select value={newWorkRow} onChange={(e) => setNewWorkRow(Number(e.target.value))} className="h-10 rounded-lg border border-neutral-200 bg-white px-3 text-sm">
-                    <option value={1}>Row 1 (Left)</option>
-                    <option value={2}>Row 2 (Right)</option>
-                    <option value={3}>Row 3 (Left)</option>
+                    <option value={1}>Row 1</option>
+                    <option value={2}>Row 2</option>
+                    <option value={3}>Row 3</option>
                   </select>
                   <input type="number" placeholder="Sort order" value={newWorkSort} onChange={(e) => setNewWorkSort(Number(e.target.value))} className="h-10 rounded-lg border border-neutral-200 px-3 font-mono text-sm tabular-nums" />
                 </div>
@@ -1565,6 +2071,68 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                           Save
                         </button>
                         <button type="button" onClick={() => handleDeleteFaq(faq.id)} className={`inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium ${pendingDelete === delKey ? 'border-neutral-950 bg-neutral-950 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {pendingDelete === delKey ? 'Confirm' : 'Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* TESTIMONIALS TAB */}
+          {activeTab === 'testimonials' && (
+            <section className="space-y-6">
+              <form onSubmit={handleAddTestimonial} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div>
+                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Testimonial</h2>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Add or replace client reviews displayed at the bottom of your portfolio.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input type="text" required maxLength={100} value={newTestimonial.client_name} onChange={(e) => setNewTestimonial({ ...newTestimonial, client_name: e.target.value })} placeholder="Client name" className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <input type="text" maxLength={100} value={newTestimonial.client_role} onChange={(e) => setNewTestimonial({ ...newTestimonial, client_role: e.target.value })} placeholder="Role (e.g. YouTube Creator)" className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
+                  <div className="flex gap-2">
+                    <select value={newTestimonial.rating} onChange={(e) => setNewTestimonial({ ...newTestimonial, rating: Number(e.target.value) })} className="h-10 flex-1 rounded-lg border border-neutral-200 px-3 text-sm">
+                      {[5, 4, 3, 2, 1].map((r) => (
+                        <option key={r} value={r}>{r} Stars</option>
+                      ))}
+                    </select>
+                    <input type="number" value={newTestimonial.sort_order} onChange={(e) => setNewTestimonial({ ...newTestimonial, sort_order: Number(e.target.value) })} className="h-10 w-20 rounded-lg border border-neutral-200 px-2.5 font-mono text-xs tabular-nums" />
+                  </div>
+                </div>
+                <textarea required rows={3} maxLength={800} value={newTestimonial.review_text} onChange={(e) => setNewTestimonial({ ...newTestimonial, review_text: e.target.value })} placeholder="Client feedback..." className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                <button type="submit" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800">
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Testimonial
+                </button>
+              </form>
+
+              <div className="space-y-3">
+                {testimonials.map((item) => {
+                  const delKey = `test-${item.id}`;
+                  return (
+                    <div key={item.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_110px_80px]">
+                        <input type="text" maxLength={100} value={item.client_name} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, client_name: e.target.value } : t)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm font-medium" />
+                        <input type="text" maxLength={100} value={item.client_role} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, client_role: e.target.value } : t)))} className="h-9 rounded-lg border border-neutral-200 px-3 text-sm" />
+                        <select value={item.rating} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, rating: Number(e.target.value) } : t)))} className="h-9 rounded-lg border border-neutral-200 px-2.5 text-xs">
+                          {[5, 4, 3, 2, 1].map((r) => (
+                            <option key={r} value={r}>{r} Stars</option>
+                          ))}
+                        </select>
+                        <input type="number" value={item.sort_order} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, sort_order: Number(e.target.value) } : t)))} className="h-9 rounded-lg border border-neutral-200 px-2.5 font-mono text-xs tabular-nums" />
+                      </div>
+                      <textarea rows={2} maxLength={800} value={item.review_text} onChange={(e) => setTestimonials((prev) => prev.map((t) => (t.id === item.id ? { ...t, review_text: e.target.value } : t)))} className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
+                      <div className="flex items-center justify-between">
+                        <button type="button" onClick={() => handleSaveTestimonial(item)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-neutral-950 px-4 text-xs font-medium text-white hover:bg-neutral-800">
+                          <Save className="h-3.5 w-3.5" />
+                          Save
+                        </button>
+                        <button type="button" onClick={() => handleDeleteTestimonial(item.id)} className={`inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium ${pendingDelete === delKey ? 'border-neutral-950 bg-neutral-950 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}>
                           <Trash2 className="h-3.5 w-3.5" />
                           {pendingDelete === delKey ? 'Confirm' : 'Delete'}
                         </button>

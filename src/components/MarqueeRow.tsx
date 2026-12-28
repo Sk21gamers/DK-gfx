@@ -7,6 +7,7 @@ interface MarqueeRowProps {
   direction?: 'left' | 'right';
   speed?: number; // px per second
   scrollParallax?: number; // horizontal px shift per px of vertical page scroll
+  pauseOnHover?: boolean;
   compact?: boolean;
   onSelect?: (item: PortfolioItem) => void;
   ariaLabel?: string;
@@ -17,6 +18,7 @@ export default function MarqueeRow({
   direction = 'left',
   speed = 42,
   scrollParallax = 0.24,
+  pauseOnHover = true,
   compact = false,
   onSelect,
   ariaLabel = 'Portfolio showcase row',
@@ -124,9 +126,9 @@ export default function MarqueeRow({
       const setWidth = setWidthRef.current;
       if (setWidth > 0 && trackRef.current) {
         if (!isDraggingRef.current && !reducedMotionRef.current) {
-          if (!isHoveredRef.current) {
+          if (!pauseOnHover || !isHoveredRef.current) {
             const isNarrow = window.innerWidth < 768;
-            const activeSpeed = isNarrow ? speed * 0.78 : speed;
+            const activeSpeed = isNarrow ? speed * 0.88 : speed;
             const delta = direction === 'left' ? -activeSpeed * dt : activeSpeed * dt;
             offsetRef.current += delta;
           }
@@ -154,7 +156,7 @@ export default function MarqueeRow({
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [cycleItems.length, direction, speed]);
+  }, [cycleItems.length, direction, speed, pauseOnHover]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -322,12 +324,9 @@ export default function MarqueeRow({
                   )}
 
                   {!compact && item.title && (
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-3.5 pb-3 pt-8 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
-                      <span className="truncate text-xs font-medium text-white">
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end bg-gradient-to-t from-black/70 via-black/25 to-transparent px-3.5 pb-2.5 pt-7 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
+                      <span className="truncate text-[11px] font-medium text-white">
                         {item.title}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-white/80">
-                        {item.category}
                       </span>
                     </div>
                   )}

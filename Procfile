@@ -1,1 +1,1 @@
-web: NODE_ENV=production node server.ts
+web: node dist/server.js
