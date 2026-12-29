@@ -116,6 +116,9 @@ export interface SiteConfig {
   footerTagline: string;
   footerCopyright: string;
   footerBackToTopLabel: string;
+  bodyFont: string;
+  headingFont: string;
+  brandFont: string;
 }
 
 export interface PortfolioRow {
@@ -315,6 +318,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   footerTagline: 'YouTube Thumbnail Design',
   footerCopyright: 'All rights reserved.',
   footerBackToTopLabel: '',
+  bodyFont: 'Plus Jakarta Sans',
+  headingFont: 'Archivo',
+  brandFont: 'Silkscreen',
 };
 
 export function hashPassword(password: string): string {
@@ -836,6 +842,18 @@ export function getSiteConfig(db: AppDatabase): SiteConfig {
         Array.isArray(parsed.stats) && parsed.stats.length === 3
           ? parsed.stats
           : DEFAULT_SITE_CONFIG.stats,
+      bodyFont:
+        typeof parsed.bodyFont === 'string' && parsed.bodyFont.trim()
+          ? parsed.bodyFont.trim().slice(0, 60)
+          : DEFAULT_SITE_CONFIG.bodyFont,
+      headingFont:
+        typeof parsed.headingFont === 'string' && parsed.headingFont.trim()
+          ? parsed.headingFont.trim().slice(0, 60)
+          : DEFAULT_SITE_CONFIG.headingFont,
+      brandFont:
+        typeof parsed.brandFont === 'string' && parsed.brandFont.trim()
+          ? parsed.brandFont.trim().slice(0, 60)
+          : DEFAULT_SITE_CONFIG.brandFont,
     };
   } catch {
     return { ...DEFAULT_SITE_CONFIG };
@@ -945,6 +963,9 @@ export function saveSiteConfig(db: AppDatabase, nextConfig: Partial<SiteConfig>)
     'footerTagline',
     'footerCopyright',
     'footerBackToTopLabel',
+    'bodyFont',
+    'headingFont',
+    'brandFont',
   ];
   for (const key of stringKeys) {
     if (nextConfig[key] !== undefined) {

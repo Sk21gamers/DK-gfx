@@ -106,6 +106,9 @@ export interface SiteConfig {
   footerTagline: string;
   footerCopyright: string;
   footerBackToTopLabel: string;
+  bodyFont: string;
+  headingFont: string;
+  brandFont: string;
 }
 
 export interface PortfolioItem {

@@ -20,6 +20,7 @@ import {
   Shield,
   Tag,
   Trash2,
+  Type,
   Upload,
 } from 'lucide-react';
 import CloudImage from './CloudImage';
@@ -57,6 +58,12 @@ import {
   mergeSiteConfig,
   normalizeImageUrl,
 } from '../lib/defaults';
+import {
+  applySiteFonts,
+  BODY_FONT_OPTIONS,
+  BRAND_FONT_OPTIONS,
+  HEADING_FONT_OPTIONS,
+} from '../lib/fonts';
 import type {
   FaqItem,
   FooterStyle,
@@ -254,6 +261,11 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
     if (!authReady || !authenticated) return;
     void loadDashboard();
   }, [authReady, authenticated, loadDashboard]);
+
+  // Apply chosen typography live inside the Admin panel immediately as fonts are changed
+  useEffect(() => {
+    applySiteFonts(siteDraft);
+  }, [siteDraft.bodyFont, siteDraft.headingFont, siteDraft.brandFont]);
 
   const handlePasswordAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -899,8 +911,9 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
       <header className="sticky top-0 z-30 border-b border-neutral-200 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-4">
-            <span className="whitespace-nowrap text-[15px] font-semibold tracking-tight text-neutral-950">
-              {siteDraft.brandName || 'DK GFX'} Admin
+            <span className="flex items-center gap-2 whitespace-nowrap text-[15px] font-semibold tracking-tight text-neutral-950">
+              <span className="font-pixel uppercase">{siteDraft.brandName || 'DK GFX'}</span>
+              <span className="font-display text-neutral-500">Admin</span>
             </span>
             {notice && (
               <span
@@ -987,7 +1000,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             <section className="space-y-4">
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold tracking-tight text-neutral-950">Client Orders</h2>
+                  <h2 className="font-display text-lg font-semibold tracking-tight text-neutral-950">Client Orders</h2>
                   <p className="text-xs text-neutral-500">
                     Orders sync directly from your website and stay protected by your admin password.
                   </p>
@@ -1114,7 +1127,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             <form onSubmit={(e) => handleSaveSiteConfig(e)} className="space-y-5">
               <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 px-5 py-4 backdrop-blur-md">
                 <div>
-                  <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-neutral-950">
+                  <h2 className="font-display flex items-center gap-2 text-base font-semibold tracking-tight text-neutral-950">
                     <span>Edit Everything</span>
                     {hasUnsavedSiteChanges && (
                       <span className="rounded bg-neutral-950 px-2 py-0.5 text-[10px] font-medium text-white">
@@ -1150,6 +1163,101 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   <label className="block text-xs font-medium text-neutral-700">Nav Link (Work)<input type="text" maxLength={40} value={siteDraft.navWorkLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navWorkLabel: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Nav Link (About)<input type="text" maxLength={40} value={siteDraft.navAboutLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navAboutLabel: e.target.value })} className={inputCls} /></label>
                   <label className="block text-xs font-medium text-neutral-700">Nav Link (Reviews)<input type="text" maxLength={40} value={siteDraft.navTestimonialsLabel} onChange={(e) => setSiteDraft({ ...siteDraft, navTestimonialsLabel: e.target.value })} className={inputCls} /></label>
+                </div>
+              </div>
+
+              {/* Typography & Fonts */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-neutral-950">
+                      <Type className="h-4 w-4 text-neutral-700" />
+                      <span>Typography &amp; Fonts</span>
+                    </h3>
+                    <p className="mt-0.5 text-xs text-neutral-500">
+                      Change fonts here to preview live in Admin, then click Save All Changes to update the main website everywhere.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSiteDraft({
+                        ...siteDraft,
+                        bodyFont: DEFAULT_SITE_CONFIG.bodyFont,
+                        headingFont: DEFAULT_SITE_CONFIG.headingFont,
+                        brandFont: DEFAULT_SITE_CONFIG.brandFont,
+                      })
+                    }
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset Default Fonts
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Body Font (Paragraphs &amp; Buttons)
+                    <select
+                      value={siteDraft.bodyFont}
+                      onChange={(e) => setSiteDraft({ ...siteDraft, bodyFont: e.target.value })}
+                      className={inputCls}
+                    >
+                      {BODY_FONT_OPTIONS.map((font) => (
+                        <option key={font.name} value={font.name}>
+                          {font.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Heading Font (Hero &amp; Section Titles)
+                    <select
+                      value={siteDraft.headingFont}
+                      onChange={(e) => setSiteDraft({ ...siteDraft, headingFont: e.target.value })}
+                      className={inputCls}
+                    >
+                      {HEADING_FONT_OPTIONS.map((font) => (
+                        <option key={font.name} value={font.name}>
+                          {font.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Brand / Logo Wordmark Font
+                    <select
+                      value={siteDraft.brandFont}
+                      onChange={(e) => setSiteDraft({ ...siteDraft, brandFont: e.target.value })}
+                      className={inputCls}
+                    >
+                      {BRAND_FONT_OPTIONS.map((font) => (
+                        <option key={font.name} value={font.name}>
+                          {font.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-4">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+                    Live Typography Preview
+                  </p>
+                  <div className="mt-2.5 flex flex-col gap-1.5">
+                    <span className="font-pixel text-sm uppercase tracking-wider text-neutral-800">
+                      {siteDraft.brandName || 'DK GFX'}
+                    </span>
+                    <p className="font-display text-xl font-bold tracking-tight text-neutral-950 sm:text-2xl">
+                      {siteDraft.heroTitleBefore || 'Thumbnails With Impact'}
+                    </p>
+                    <p className="text-xs leading-relaxed text-neutral-600 sm:text-sm">
+                      {siteDraft.aboutBody ||
+                        "I'm Devansh Kapoor, the designer behind DK GFX. With 3 years of experience I understand what makes a thumbnail stand out."}
+                    </p>
+                  </div>
                 </div>
               </div>
 

@@ -110,6 +110,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   footerTagline: 'YouTube Thumbnail Design',
   footerCopyright: 'All rights reserved.',
   footerBackToTopLabel: '',
+  bodyFont: 'Plus Jakarta Sans',
+  headingFont: 'Archivo',
+  brandFont: 'Silkscreen',
 };
 
 export const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
@@ -428,6 +431,9 @@ export function mergeSiteConfig(raw?: Partial<SiteConfig> | null): SiteConfig {
       raw.footerStyle === 'monochrome' || raw.footerStyle === 'royal-amber'
         ? (raw.footerStyle as FooterStyle)
         : DEFAULT_SITE_CONFIG.footerStyle,
+    bodyFont: typeof raw.bodyFont === 'string' && raw.bodyFont.trim() ? raw.bodyFont.trim().slice(0, 60) : DEFAULT_SITE_CONFIG.bodyFont,
+    headingFont: typeof raw.headingFont === 'string' && raw.headingFont.trim() ? raw.headingFont.trim().slice(0, 60) : DEFAULT_SITE_CONFIG.headingFont,
+    brandFont: typeof raw.brandFont === 'string' && raw.brandFont.trim() ? raw.brandFont.trim().slice(0, 60) : DEFAULT_SITE_CONFIG.brandFont,
   };
 }
 
@@ -545,6 +551,9 @@ export function sanitizeSiteConfigForWrite(cfg: SiteConfig) {
     footerTagline: clampStr(cfg.footerTagline, '', 200),
     footerCopyright: clampStr(cfg.footerCopyright, 'All rights reserved.', 120),
     footerBackToTopLabel: clampStr(cfg.footerBackToTopLabel, '', 40),
+    bodyFont: clampStr(cfg.bodyFont, DEFAULT_SITE_CONFIG.bodyFont, 60) || DEFAULT_SITE_CONFIG.bodyFont,
+    headingFont: clampStr(cfg.headingFont, DEFAULT_SITE_CONFIG.headingFont, 60) || DEFAULT_SITE_CONFIG.headingFont,
+    brandFont: clampStr(cfg.brandFont, DEFAULT_SITE_CONFIG.brandFont, 60) || DEFAULT_SITE_CONFIG.brandFont,
   };
 }
 

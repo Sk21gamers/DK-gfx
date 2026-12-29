@@ -16,6 +16,7 @@ import MarqueeRow from './MarqueeRow';
 import Lightbox from './Lightbox';
 import CloudImage from './CloudImage';
 import { submitOrderCloud, subscribePublicPortfolio } from '../lib/cms';
+import { applySiteFonts } from '../lib/fonts';
 import {
   DEFAULT_FAQS,
   DEFAULT_PORTFOLIO_ITEMS,
@@ -140,6 +141,11 @@ export default function PortfolioClient() {
     }
     document.documentElement.style.scrollBehavior = config.smoothScrollEnabled ? 'smooth' : 'auto';
   }, [config.smoothScrollEnabled]);
+
+  // Apply Admin-configured typography live across the portfolio
+  useEffect(() => {
+    applySiteFonts(config);
+  }, [config.bodyFont, config.headingFont, config.brandFont]);
 
   // Sticky hero depth parallax (respects Admin toggle + reduced motion)
   useEffect(() => {
