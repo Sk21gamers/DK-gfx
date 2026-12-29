@@ -62,6 +62,9 @@ import {
   applySiteFonts,
   BODY_FONT_OPTIONS,
   BRAND_FONT_OPTIONS,
+  ensureAllFontOptionsLoaded,
+  FONT_PRESETS,
+  getFontPreviewFamily,
   HEADING_FONT_OPTIONS,
 } from '../lib/fonts';
 import type {
@@ -79,6 +82,7 @@ import type {
 type AdminTab =
   | 'orders'
   | 'content'
+  | 'fonts'
   | 'portfolio'
   | 'testimonials'
   | 'categories'
@@ -266,6 +270,13 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   useEffect(() => {
     applySiteFonts(siteDraft);
   }, [siteDraft.bodyFont, siteDraft.headingFont, siteDraft.brandFont]);
+
+  // Preload all Google Font options when opening Text & Fonts controls so font swatches render in their own typeface
+  useEffect(() => {
+    if (activeTab === 'fonts' || activeTab === 'content') {
+      ensureAllFontOptionsLoaded();
+    }
+  }, [activeTab]);
 
   const handlePasswordAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -892,6 +903,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
   const tabs: { id: AdminTab; label: string; icon: React.ReactNode; count?: number }[] = [
     { id: 'orders', label: 'Orders', icon: <Inbox className="h-4 w-4" />, count: orders.length },
     { id: 'content', label: 'Edit Everything', icon: <FileText className="h-4 w-4" /> },
+    { id: 'fonts', label: 'Text & Fonts', icon: <Type className="h-4 w-4" /> },
     { id: 'portfolio', label: 'Portfolio', icon: <ImageIcon className="h-4 w-4" />, count: portfolio.length },
     { id: 'testimonials', label: 'Reviews', icon: <MessageSquareQuote className="h-4 w-4" />, count: testimonials.length },
     { id: 'categories', label: 'Categories', icon: <Tag className="h-4 w-4" />, count: availableCategories.length },
@@ -1178,21 +1190,31 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                       Change fonts here to preview live in Admin, then click Save All Changes to update the main website everywhere.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSiteDraft({
-                        ...siteDraft,
-                        bodyFont: DEFAULT_SITE_CONFIG.bodyFont,
-                        headingFont: DEFAULT_SITE_CONFIG.headingFont,
-                        brandFont: DEFAULT_SITE_CONFIG.brandFont,
-                      })
-                    }
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Reset Default Fonts
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('fonts')}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                    >
+                      <Type className="h-3.5 w-3.5" />
+                      Visual Font Studio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSiteDraft({
+                          ...siteDraft,
+                          bodyFont: DEFAULT_SITE_CONFIG.bodyFont,
+                          headingFont: DEFAULT_SITE_CONFIG.headingFont,
+                          brandFont: DEFAULT_SITE_CONFIG.brandFont,
+                        })
+                      }
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Default Fonts
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -1701,12 +1723,293 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             </form>
           )}
 
+          {/* TEXT & FONTS TAB */}
+          {activeTab === 'fonts' && (
+            <form onSubmit={(e) => handleSaveSiteConfig(e)} className="space-y-5">
+              <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 px-5 py-4 backdrop-blur-md">
+                <div>
+                  <h2 className="font-display flex items-center gap-2 text-base font-semibold tracking-tight text-neutral-950">
+                    <span>Text &amp; Fonts</span>
+                    {hasUnsavedSiteChanges && (
+                      <span className="rounded bg-neutral-950 px-2 py-0.5 text-[10px] font-medium text-white">
+                        Unsaved
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-xs text-neutral-500">
+                    Pick any font below to preview live inside Admin, then save to update your main website across all devices.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSiteDraft({
+                        ...siteDraft,
+                        bodyFont: DEFAULT_SITE_CONFIG.bodyFont,
+                        headingFont: DEFAULT_SITE_CONFIG.headingFont,
+                        brandFont: DEFAULT_SITE_CONFIG.brandFont,
+                      })
+                    }
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset Default
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSite}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-950 px-5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {savingSite ? 'Saving...' : 'Save Fonts Live'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Typography Preview Card */}
+              <div className="rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+                    Live Preview (Admin + Main Website)
+                  </p>
+                  <span className="font-mono text-[11px] text-neutral-500">
+                    Body: {siteDraft.bodyFont} · Headings: {siteDraft.headingFont} · Logo: {siteDraft.brandFont}
+                  </span>
+                </div>
+                <div className="mt-3 rounded-xl border border-neutral-200 bg-neutral-50/70 p-5">
+                  <span className="font-pixel inline-block text-sm uppercase tracking-wider text-neutral-800">
+                    {siteDraft.brandName || 'DK GFX'}
+                  </span>
+                  <h3 className="font-display mt-2 text-2xl font-bold tracking-tight text-neutral-950 sm:text-3xl">
+                    {siteDraft.heroTitleBefore || 'Thumbnails With Impact'}
+                  </h3>
+                  <p className="mt-2 max-w-2xl text-xs leading-relaxed text-neutral-600 sm:text-sm">
+                    {siteDraft.aboutBody ||
+                      "I'm Devansh Kapoor, the designer behind DK GFX. With 3 years of experience I understand what makes a thumbnail stand out, grab attention and give viewers a reason to click."}
+                  </p>
+                </div>
+              </div>
+
+              {/* One-Click Font Pair Presets */}
+              <div className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-950">Quick Font Presets</h3>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Apply a ready-made pairing in one click, or customize each font individually below.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                  {FONT_PRESETS.map((preset) => {
+                    const active =
+                      siteDraft.bodyFont === preset.bodyFont &&
+                      siteDraft.headingFont === preset.headingFont &&
+                      siteDraft.brandFont === preset.brandFont;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          setSiteDraft({
+                            ...siteDraft,
+                            bodyFont: preset.bodyFont,
+                            headingFont: preset.headingFont,
+                            brandFont: preset.brandFont,
+                          })
+                        }
+                        className={`rounded-xl border p-3 text-left transition-colors ${
+                          active
+                            ? 'border-neutral-950 bg-neutral-950 text-white'
+                            : 'border-neutral-200 bg-neutral-50/70 text-neutral-900 hover:border-neutral-400 hover:bg-white'
+                        }`}
+                      >
+                        <p
+                          className="text-sm font-bold tracking-tight"
+                          style={{ fontFamily: getFontPreviewFamily(preset.headingFont) }}
+                        >
+                          {preset.label}
+                        </p>
+                        <p
+                          className={`mt-1 text-[11px] ${
+                            active ? 'text-white/75' : 'text-neutral-500'
+                          }`}
+                          style={{ fontFamily: getFontPreviewFamily(preset.bodyFont) }}
+                        >
+                          {preset.subtitle}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Body Text Font */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-950">Body Text Font</h3>
+                    <p className="mt-0.5 text-xs text-neutral-500">
+                      Applies to all normal text, descriptions, buttons, navigation links, reviews, and Admin text.
+                    </p>
+                  </div>
+                  <select
+                    value={siteDraft.bodyFont}
+                    onChange={(e) => setSiteDraft({ ...siteDraft, bodyFont: e.target.value })}
+                    className="h-9 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-900"
+                  >
+                    {BODY_FONT_OPTIONS.map((font) => (
+                      <option key={font.name} value={font.name}>
+                        {font.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {BODY_FONT_OPTIONS.map((font) => {
+                    const selected = siteDraft.bodyFont.toLowerCase() === font.name.toLowerCase();
+                    return (
+                      <button
+                        key={font.name}
+                        type="button"
+                        onClick={() => setSiteDraft({ ...siteDraft, bodyFont: font.name })}
+                        className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${
+                          selected
+                            ? 'border-neutral-950 bg-neutral-950 text-white'
+                            : 'border-neutral-200 bg-neutral-50/60 text-neutral-950 hover:border-neutral-400 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">{font.label}</span>
+                          {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </div>
+                        <span
+                          className={`mt-1.5 text-sm leading-snug ${
+                            selected ? 'text-white/85' : 'text-neutral-600'
+                          }`}
+                          style={{ fontFamily: getFontPreviewFamily(font.name) }}
+                        >
+                          Turning ideas into thumbnails · AaBbCc 123
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Heading Font */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-950">Heading Font</h3>
+                    <p className="mt-0.5 text-xs text-neutral-500">
+                      Applies to Hero title, section headings (My Recent Work, About Me, Reviews), and Admin headings.
+                    </p>
+                  </div>
+                  <select
+                    value={siteDraft.headingFont}
+                    onChange={(e) => setSiteDraft({ ...siteDraft, headingFont: e.target.value })}
+                    className="h-9 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-900"
+                  >
+                    {HEADING_FONT_OPTIONS.map((font) => (
+                      <option key={font.name} value={font.name}>
+                        {font.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {HEADING_FONT_OPTIONS.map((font) => {
+                    const selected = siteDraft.headingFont.toLowerCase() === font.name.toLowerCase();
+                    return (
+                      <button
+                        key={font.name}
+                        type="button"
+                        onClick={() => setSiteDraft({ ...siteDraft, headingFont: font.name })}
+                        className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${
+                          selected
+                            ? 'border-neutral-950 bg-neutral-950 text-white'
+                            : 'border-neutral-200 bg-neutral-50/60 text-neutral-950 hover:border-neutral-400 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">{font.label}</span>
+                          {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </div>
+                        <span
+                          className={`mt-1.5 text-lg font-bold tracking-tight ${
+                            selected ? 'text-white' : 'text-neutral-900'
+                          }`}
+                          style={{ fontFamily: getFontPreviewFamily(font.name) }}
+                        >
+                          Thumbnails With Impact
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Brand / Logo Wordmark Font */}
+              <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-950">Brand / Logo Wordmark Font</h3>
+                    <p className="mt-0.5 text-xs text-neutral-500">
+                      Applies to the {siteDraft.brandName || 'DK GFX'} wordmark in the navbar, footer, and Admin top bar.
+                    </p>
+                  </div>
+                  <select
+                    value={siteDraft.brandFont}
+                    onChange={(e) => setSiteDraft({ ...siteDraft, brandFont: e.target.value })}
+                    className="h-9 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-900"
+                  >
+                    {BRAND_FONT_OPTIONS.map((font) => (
+                      <option key={font.name} value={font.name}>
+                        {font.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {BRAND_FONT_OPTIONS.map((font) => {
+                    const selected = siteDraft.brandFont.toLowerCase() === font.name.toLowerCase();
+                    return (
+                      <button
+                        key={font.name}
+                        type="button"
+                        onClick={() => setSiteDraft({ ...siteDraft, brandFont: font.name })}
+                        className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${
+                          selected
+                            ? 'border-neutral-950 bg-neutral-950 text-white'
+                            : 'border-neutral-200 bg-neutral-50/60 text-neutral-950 hover:border-neutral-400 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">{font.label}</span>
+                          {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </div>
+                        <span
+                          className={`mt-1.5 text-base font-bold uppercase tracking-wider ${
+                            selected ? 'text-white' : 'text-neutral-900'
+                          }`}
+                          style={{ fontFamily: getFontPreviewFamily(font.name) }}
+                        >
+                          {siteDraft.brandName || 'DK GFX'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </form>
+          )}
+
           {/* PORTFOLIO TAB */}
           {activeTab === 'portfolio' && (
             <section className="space-y-6">
               <form onSubmit={handleAddPortfolio} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
                 <div>
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Thumbnail</h2>
+                  <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">Add Thumbnail</h2>
                   <p className="mt-0.5 text-xs text-neutral-500">
                     Upload an image file (PNG/JPG/WEBP) or paste any image URL or Google Drive share link.
                   </p>
@@ -1833,7 +2136,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {activeTab === 'categories' && (
             <section className="space-y-4">
               <div className="rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Gallery Categories</h2>
+                <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">Gallery Categories</h2>
                 <p className="mt-1 text-xs text-neutral-500">
                   Add, rename, or remove filter tabs shown above your 3-row gallery.
                 </p>
@@ -1879,7 +2182,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {activeTab === 'services' && (
             <section className="space-y-5">
               <form onSubmit={handleAddService} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Service</h2>
+                <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">Add Service</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <input type="text" maxLength={120} placeholder="Service title" value={newService.title} onChange={(e) => setNewService({ ...newService, title: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
                   <input type="text" maxLength={80} placeholder="Order dropdown label" value={newService.service_option} onChange={(e) => setNewService({ ...newService, service_option: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
@@ -1936,7 +2239,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {activeTab === 'faqs' && (
             <section className="space-y-5">
               <form onSubmit={handleAddFaq} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add FAQ</h2>
+                <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">Add FAQ</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_110px]">
                   <input type="text" maxLength={240} placeholder="Question" value={newFaq.question} onChange={(e) => setNewFaq({ ...newFaq, question: e.target.value })} className="h-10 rounded-lg border border-neutral-200 px-3 text-sm" />
                   <input type="number" placeholder="Order" value={newFaq.sort_order} onChange={(e) => setNewFaq({ ...newFaq, sort_order: Number(e.target.value) })} className="h-10 rounded-lg border border-neutral-200 px-3 font-mono text-sm tabular-nums" />
@@ -1980,7 +2283,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
             <section className="space-y-6">
               <form onSubmit={handleAddTestimonial} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
                 <div>
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">Add Review</h2>
+                  <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">Add Review</h2>
                   <p className="mt-0.5 text-xs text-neutral-500">
                     Add or edit reviews shown at the bottom of your portfolio. Leave name and role blank for nameless reviews.
                   </p>
@@ -2041,7 +2344,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
           {activeTab === 'security' && (
             <section className="space-y-5">
               <div className="max-w-lg space-y-3 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">
                   Database &amp; Sync
                 </h2>
                 <p className="text-xs leading-relaxed text-neutral-600">
@@ -2058,7 +2361,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
 
               {envManaged ? (
                 <div className="max-w-lg space-y-2 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                  <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">
                     Admin Password
                   </h2>
                   <p className="text-xs leading-relaxed text-neutral-600">
@@ -2070,7 +2373,7 @@ export default function AdminClient({ onBackToSite }: { onBackToSite: () => void
                   onSubmit={handleChangePassword}
                   className="max-w-lg space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6"
                 >
-                  <h2 className="text-base font-semibold tracking-tight text-neutral-950">
+                  <h2 className="font-display text-base font-semibold tracking-tight text-neutral-950">
                     Change Admin Password
                   </h2>
                   <p className="text-xs text-neutral-500">
